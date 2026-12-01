@@ -3,14 +3,14 @@
  * アプリの外殻（HTML/CSS/JS）をキャッシュしてオフライン起動を可能にする。
  * データ本体は IndexedDB 側で保持するため、API通信はキャッシュしない。
  */
-const CACHE = 'stock-pwa-v2';
+const CACHE = 'stock-pwa-v6';
 
 const ASSETS = [
   './',
   './index.html',
-  './style.css',
-  './app.js',
-  './db.js',
+  './style.css?v=urgency-cycle',
+  './app.js?v=urgency-cycle',
+  './db.js?v=urgency-cycle',
   './manifest.webmanifest',
   './icons/icon-180.png',
   './icons/icon-192.png',
@@ -20,7 +20,7 @@ const ASSETS = [
 self.addEventListener('install', ev => {
   ev.waitUntil(
     caches.open(CACHE)
-      .then(c => c.addAll(ASSETS))
+      .then(c => c.addAll(ASSETS.map(path => new Request(path, { cache: 'reload' }))))
       .then(() => self.skipWaiting())
   );
 });
@@ -28,7 +28,7 @@ self.addEventListener('install', ev => {
 self.addEventListener('activate', ev => {
   ev.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k.startsWith('stock-pwa-') && k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

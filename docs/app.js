@@ -1,4 +1,4 @@
-import { DB, logKey } from './db.js';
+import { DB, itemPatch, logKey } from './db.js?v=urgency-cycle';
 
 // ---------------------------------------------------------------- 状態
 
@@ -135,33 +135,45 @@ async function sync() {
   setStatus('同期中…');
 
   try {
-    const queue = await DB.takeQueue();
-    const seqs = queue.map(q => q.seq);
+    const rejectedIds = new Set();
+    for (;;) {
+      const queue = await DB.queueForSync();
+      if (queue[0]?.kind === 'log') {
+        const { purchaseId, itemId, at, qty, store, unitPrice, fromLegacyQueue } = queue[0].payload;
+        const receipt = await post('purchase', { purchaseId, itemId, at, qty, store, unitPrice, fromLegacyQueue });
+        if (receipt?.purchaseId !== purchaseId) throw new Error('購入の受領を確認できませんでした');
+        await DB.removeQueue([queue[0].seq]);
+        continue;
+      }
 
-    // 同一品目の更新は最後のものだけ送れば十分
-    const itemMap = new Map();
-    const logs = [];
-    for (const q of queue) {
-      if (q.kind === 'item') itemMap.set(q.payload.id, q.payload);
-      else if (q.kind === 'log') logs.push(q.payload);
+      // オフラインでの新規登録→購入→編集の順序を維持する。購入をまたいで品目をまとめない。
+      const items = new Map();
+      const seqs = [];
+      for (const q of queue) {
+        if (q.kind === 'log') break;
+        if (q.kind !== 'item') throw new Error('未対応の送信データがあります');
+        const patch = q.payload;
+        const earlier = items.get(patch.id);
+        // 除外・手動リスト操作と自動判定が続く場合、その品目は操作順にサーバーでも判定する。
+        if (earlier && (earlier.listRule || patch.listRule)) break;
+        const merged = { ...earlier, ...patch };
+        if (earlier?.baseStock !== undefined) merged.baseStock = earlier.baseStock;
+        items.set(patch.id, merged);
+        seqs.push(q.seq);
+      }
+      const res = await post('syncV2', { items: [...items.values()] });
+      if (!Array.isArray(res?.data?.items) || !Array.isArray(res.data.logs) || !Array.isArray(res.data.stores)) {
+        throw new Error('同期データを確認できませんでした');
+      }
+      for (const a of res.items?.applied || []) {
+        if (a.result === 'rejected-stale') rejectedIds.add(a.id);
+      }
+      if (seqs.length) await DB.removeQueue(seqs);
+      if (await inLocalOrder(() => applyServerData(res.data))) break;
     }
-    const items = [...itemMap.values()];
-
-    const res = await post('sync', { items, logs });
-    await DB.removeQueue(seqs);
-    await applyServerData(res.data);
-
-    await DB.setMeta('lastSync', nowIso());
-
-    // サーバーが「他の端末による、より新しい更新がある」と判断してこちらの変更を
-    // 棄却した場合、何も表示しないと編集内容が静かに消えたように見えてしまう。
-    // 該当した品目名を拾ってステータス行で知らせる（値自体はサーバー側の最新のものに揃う）。
-    const rejectedIds = (res.items?.applied || [])
-      .filter(a => a.result === 'rejected-stale')
-      .map(a => a.id);
-    if (rejectedIds.length) {
-      const names = rejectedIds.map(id => state.items.find(i => i.id === id)?.name || id);
-      setStatus(`他の端末での更新が新しいため反映されませんでした: ${names.join('、')}`, true);
+    if (rejectedIds.size) {
+      const names = [...rejectedIds].map(id => state.items.find(i => i.id === id)?.name || id);
+      setStatus(`在庫または更新日時が変わったため、反映されなかった編集があります: ${names.join('、')}`, true);
     } else {
       setStatus('最終同期 ' + new Date().toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
     }
@@ -170,12 +182,12 @@ async function sync() {
   } finally {
     state.syncing = false;
     $('#btnSync').classList.remove('spin');
-    render();
+    renderAfterChange();
     updateBadge();
   }
 }
 
-/** サーバから返った全件を Last-Write-Wins でローカルへ反映 */
+/** 送信待ちがなくなった時点で、GASが両端末の購入を合算した確定値に揃える。 */
 async function applyServerData(data) {
   // この端末の時計とサーバー時刻のズレを都度更新しておく。
   // 次にこの端末で保存するときの updatedAt はこのズレを補正した値になるため、
@@ -184,27 +196,13 @@ async function applyServerData(data) {
     state.clockOffsetMs = new Date(data.serverTime).getTime() - Date.now();
   }
 
-  const localById = new Map(state.items.map(i => [i.id, i]));
-  const merged = data.items.map(srv => {
-    const loc = localById.get(srv.id);
-    // 送信直後にローカルで編集された場合のみローカルを優先
-    if (loc && loc.updatedAt && srv.updatedAt && loc.updatedAt > srv.updatedAt) return loc;
-    return srv;
-  });
-
-  // サーバに存在しないローカル品目（送信待ちで作られた直後など）は残す
-  const srvIds = new Set(data.items.map(i => i.id));
-  for (const loc of state.items) if (!srvIds.has(loc.id)) merged.push(loc);
-
-  state.items = merged;
-  state.logs = data.logs.map(l => ({ ...l, key: logKey(l.itemId, l.at) }));
-  state.stores = data.stores.map(s => s.name);
-
-  await DB.clear('items');
-  await DB.putAll('items', state.items);
-  await DB.clear('logs');
-  await DB.putAll('logs', state.logs);
-  await DB.setMeta('stores', state.stores);
+  const logs = data.logs.map(l => ({ ...l, key: l.purchaseId || logKey(l.itemId, l.at) }));
+  const stores = data.stores.map(s => s.name);
+  if (!await DB.cacheIfQueueEmpty(data.items, logs, stores, nowIso())) return false;
+  state.items = data.items;
+  state.logs = logs;
+  state.stores = stores;
+  return true;
 }
 
 function post(action, payload) {
@@ -216,7 +214,10 @@ function post(action, payload) {
   })
     .then(r => r.json())
     .then(j => {
-      if (!j.ok) throw new Error(j.error || 'サーバエラー');
+      if (!j.ok) {
+        if (/unknown action: (syncV2|purchase)/.test(j.error)) throw new Error('GASを最新版にデプロイしてから再同期してください');
+        throw new Error(j.error || 'サーバエラー');
+      }
       return j.data;
     });
 }
@@ -230,15 +231,49 @@ async function updateBadge() {
 
 // ---------------------------------------------------------------- データ操作
 
-/** 品目をローカルに反映し、送信キューに積む（オンラインなら即同期） */
-async function saveItem(item, { immediateSync = true } = {}) {
-  item.updatedAt = nowIso();
+// 同じ端末のタップ・購入・同期結果は、直前の IndexedDB 保存と画面状態の更新が
+// 終わってから扱う。通信自体は待たない。失敗は呼び出し元に返し、次の操作は続ける。
+let lastLocalWrite = Promise.resolve();
+async function inLocalOrder(work) {
+  const next = lastLocalWrite.then(work);
+  lastLocalWrite = next.catch(() => {});
+  return next;
+}
+
+function currentItem(id) {
+  const item = state.items.find(i => i.id === id && !i.deleted);
+  if (!item) throw new Error('対象の品目が見つかりません。一覧を確認してください');
+  return item;
+}
+
+// 直前の連打が保存途中でも、購入画面・直接入力などには最新の数量を渡す。
+function withCurrentItem(id, action) {
+  if (!requireReady()) return;
+  return lastLocalWrite.then(() => action(currentItem(id)));
+}
+
+function replaceLocalItem(item) {
   const idx = state.items.findIndex(i => i.id === item.id);
   if (idx >= 0) state.items[idx] = item; else state.items.push(item);
+}
 
-  await DB.put('items', item);
-  await DB.enqueue('item', item);
-  render();
+/** メモなどの編集で、別端末の購入前の古い在庫を送り返さないよう差分だけを送る。 */
+function saveItem(item, options) {
+  return inLocalOrder(() => persistItem(item, options));
+}
+
+async function persistItem(item, { immediateSync = true, original, listRule } = {}) {
+  const previous = state.items.find(i => i.id === item.id);
+  const base = original || previous;
+  const now = nowIso();
+  // 通信後の時計補正で時刻が戻っても、編集の起点より古い変更として却下されないようにする。
+  const patch = itemPatch(base, { ...item, updatedAt: base?.updatedAt > now ? base.updatedAt : now });
+  const next = { ...previous, ...patch };
+  delete next.baseStock; // 競合判定用。品目の属性には保存しない。
+  if (listRule) patch.listRule = listRule; // 端末の仮判定をGASで確定する。品目本体には保存しない。
+  await DB.saveChange(next, { kind: 'item', isPatch: true, payload: patch });
+  replaceLocalItem(next);
+  renderAfterChange();
   updateBadge();
   if (immediateSync) sync();
 }
@@ -255,9 +290,9 @@ async function runAutoListCheck() {
 
   for (const item of targets) {
     const next = applyAutoListRules(item);
-    if (next.onList !== item.onList || next.urgency !== item.urgency) {
+    if (next.onList !== item.onList || next.urgency !== item.urgency || !!next.autoUnneeded !== !!item.autoUnneeded) {
       changed++;
-      await saveItem(next, { immediateSync: false });
+      await saveItem(next, { immediateSync: false, original: item, listRule: {} });
     }
   }
 
@@ -267,16 +302,10 @@ async function runAutoListCheck() {
   if (changed) sync();
 }
 
-async function addLog(log) {
-  log.key = logKey(log.itemId, log.at);
-  state.logs.push(log);
-  await DB.put('logs', log);
-  await DB.enqueue('log', log);
-}
-
-// 「不要」判定の余裕率。目標ちょうどで即座に不要にはせず、目標の20%増しまでは
-// 「十分だが不要とまでは言い切らない」バッファ状態として何もしない（自動では変更しない）。
+// 自動の「不要」はこの境界を上下するたびに再判定する。リスト追加は目標未満で行う。
 const OVERSTOCK_RATIO = 1.2;
+const AUTO_UNNEEDED_CHOICE = '不要（自動）';
+const MANUAL_UNNEEDED_CHOICE = '不要（手動）';
 
 // 「リストから除外」ボタンを押してから、自動で買い物リストに再登場するまでの日数。
 // 将来的に品目ごとの消費ペース（購入履歴の周期）が十分に溜まったら、
@@ -301,28 +330,35 @@ function todayDateStr() {
  *
  * さらにそれ以外は、目標在庫数が設定されていれば在庫数によって以下の状態に分かれる。
  *   在庫 >= 目標×1.2 … 「不要」にしてリストから外す（十分すぎるほど足りている）
- *   目標 <= 在庫 < 目標×1.2 … 余裕バッファ。自動では何もしない（現状を維持）
- *   0 < 在庫 < 目標 … 自動でリスト入りさせる（緊急度はそのまま）
+ *   目標 <= 在庫 < 目標×1.2 … 自動の「不要」は通常に戻す。リスト追加はしない
+ *   0 < 在庫 < 目標 … 自動の「不要」は通常に戻し、リスト入りさせる
  * 目標在庫数が未設定の品目は、在庫0の判定だけ行う（比較対象が無いため過不足は判定しない）。
- * 「不要」（上記の自動判定、または手動設定）の品目はどの状態であってもリストから外す。
+ * 手動・由来不明の「不要」は在庫数を問わず維持する。
  * どれにも該当しない場合は、呼び出し元が設定した onList / urgency をそのまま尊重する。
  */
-function applyAutoListRules(item) {
-  if (item.stock <= 0 && item.urgency !== '不要') {
-    return { ...item, onList: true, urgency: '必須' };
+function applyAutoListRules(item, previousStock) {
+  const wasAuto = item.urgency === '不要' && item.autoUnneeded === true;
+  if (item.urgency === '不要' && !wasAuto) return { ...item, onList: false };
+  if (item.stock <= 0) {
+    return { ...item, onList: true, urgency: '必須', autoUnneeded: false, legacyUnneeded: false };
+  }
+
+  const hasTarget = item.targetStock > 0;
+  const short = hasTarget && item.stock < item.targetStock;
+  const overstock = hasTarget && item.stock >= item.targetStock * OVERSTOCK_RATIO;
+  if ((wasAuto && !overstock) || (item.urgency === '必須' && previousStock <= 0)) {
+    item = { ...item, urgency: '通常', autoUnneeded: false, legacyUnneeded: false };
+  }
+
+  if (overstock) {
+    return { ...item, urgency: '不要', autoUnneeded: true, legacyUnneeded: false, onList: false };
   }
 
   if (item.excludedUntil && item.excludedUntil >= todayDateStr()) {
     return { ...item, onList: false };
   }
 
-  if (item.targetStock != null && item.targetStock > 0 && item.stock >= item.targetStock * OVERSTOCK_RATIO) {
-    return { ...item, urgency: '不要', onList: false };
-  }
-
-  if (item.urgency === '不要') return { ...item, onList: false };
-
-  if (item.targetStock != null && item.stock < item.targetStock) {
+  if (short) {
     return { ...item, onList: true };
   }
   return item;
@@ -333,14 +369,47 @@ async function excludeFromList(item) {
   if (!requireReady()) return;
   const until = new Date(Date.now() + state.clockOffsetMs + EXCLUDE_DAYS * 86400000);
   const next = { ...item, onList: false, excludedUntil: until.toISOString().slice(0, 10) };
-  await saveItem(next);
+  await saveItem(next, { original: item });
 }
 
-/** 在庫を増減。0になったら自動で「必須」＋買い物リスト入り。目標在庫数以下になった場合も自動でリスト入り。 */
-async function changeStock(item, delta) {
+function quantityOf(item, field) {
+  return field === 'stock' ? item.stock : item.planQty ?? defaultPlanQty(item);
+}
+
+function updateQuantity(id, field, calculate) {
   if (!requireReady()) return;
-  const next = applyAutoListRules({ ...item, stock: Math.max(0, item.stock + delta) });
-  await saveItem(next);
+  return inLocalOrder(() => {
+    const item = currentItem(id);
+    const value = calculate(quantityOf(item, field));
+    if (field === 'stock') {
+      const next = applyAutoListRules({ ...item, stock: value }, item.stock);
+      if (value === item.stock && next.onList === item.onList && next.urgency === item.urgency &&
+          !!next.autoUnneeded === !!item.autoUnneeded) return;
+      return persistItem(next, { original: item, listRule: {} });
+    }
+    if (value === item.planQty) return;
+    return persistItem({ ...item, planQty: value }, { original: item });
+  });
+}
+
+function changeStock(item, delta) {
+  return updateQuantity(item.id, 'stock', n => Math.max(0, n + delta));
+}
+
+function changePlanQty(item, delta) {
+  return updateQuantity(item.id, 'planQty', n => Math.max(0, n + delta));
+}
+
+function setQuantity(original, field, value) {
+  return updateQuantity(original.id, field, current => {
+    if (!Number.isSafeInteger(value * 2) || !Number.isFinite(value) || value < 0) {
+      throw new Error('0以上の数値を0.5刻みで入力してください');
+    }
+    if (current !== quantityOf(original, field) && current !== value) {
+      throw new Error('編集中に数量が ' + current + ' に変わりました。一度閉じて最新の値を確認してください');
+    }
+    return value;
+  });
 }
 
 async function toggleList(item) {
@@ -349,31 +418,30 @@ async function toggleList(item) {
   if (!next.onList && next.urgency === '必須' && next.stock > 0) next.urgency = '通常';
   // 手動でリストに戻す操作は「もう除外しなくていい」という意思表示とみなし、除外期限を解除する
   if (next.onList) next.excludedUntil = null;
-  await saveItem(next);
-}
-
-/** 買い物リストでの「購入予定数」を増減する。未設定なら defaultPlanQty() を初期値とする。 */
-async function changePlanQty(item, delta) {
-  if (!requireReady()) return;
-  const current = item.planQty ?? defaultPlanQty(item);
-  const next = { ...item, planQty: Math.max(0, current + delta) };
-  await saveItem(next);
+  await saveItem(next, { original: item });
 }
 
 /** 購入済み: リストから外し、在庫を加算し、履歴を記録。購入予定数は次回のために未設定へ戻す。 */
-async function markPurchased(item, qty, store, unitPrice) {
-  const stockAfter = item.stock + qty;
-  await addLog({
-    at: nowIso(),
-    itemId: item.id,
-    name: item.name,
-    qty,
-    store: store || '',
-    stockAfter,
-    unitPrice: unitPrice ?? null
-  });
-  const next = applyAutoListRules({ ...item, stock: stockAfter, onList: false, urgency: '通常', dueDate: '', planQty: null });
-  await saveItem(next);
+function markPurchased(item, qty, store, unitPrice) {
+  return inLocalOrder(() => persistPurchase(item, qty, store, unitPrice));
+}
+
+async function persistPurchase(item, qty, store, unitPrice) {
+  if (!Number.isFinite(qty) || qty <= 0) throw new Error('購入数は正の数を入力してください');
+  const current = currentItem(item.id);
+  const purchaseId = crypto.randomUUID();
+  const at = nowIso();
+  const stockAfter = current.stock + qty;
+  const log = { key: purchaseId, purchaseId, at, itemId: item.id, name: current.name,
+    qty, store: store || '', stockAfter, unitPrice: unitPrice ?? null };
+  const urgency = current.urgency === '不要' ? '不要' : '通常';
+  const next = applyAutoListRules({ ...current, stock: stockAfter, onList: false, urgency, dueDate: '', planQty: null, updatedAt: at });
+  await DB.saveChange(next, { kind: 'log', payload: log });
+  replaceLocalItem(next);
+  state.logs.push(log);
+  render();
+  updateBadge();
+  sync();
 }
 
 /** ある品目について、単価が記録された最新の購入履歴から前回単価を取得する（無ければ null） */
@@ -449,6 +517,24 @@ function defaultPlanQty(item) {
 }
 
 // ---------------------------------------------------------------- 描画
+
+let stepperTimer = null;
+
+// 連打中に緊急度順でカードが移動したり、指の下のボタンが作り直されたりするのを防ぐ。
+// 保留するのは並べ替え・再描画だけ。各タップの数値表示・保存・送信はそのまま続ける。
+function holdStepperLayout() {
+  clearTimeout(stepperTimer);
+  stepperTimer = setTimeout(() => { stepperTimer = null; render(); }, 600);
+}
+
+function renderAfterChange() {
+  if (stepperTimer === null) return render();
+  const byId = new Map(state.items.map(item => [item.id, item]));
+  for (const button of $('#listView').querySelectorAll('button[data-quantity]')) {
+    const item = byId.get(button.dataset.itemId);
+    if (item) showQuantity(button, item);
+  }
+}
 
 function render() {
   renderCategoryChips();
@@ -607,13 +693,13 @@ function cardShell(item) {
       ph.textContent = '📦';
       thumb.replaceWith(ph);
     };
-    thumb.onclick = () => openItemDialog(item);
+    thumb.onclick = () => withCurrentItem(item.id, openItemDialog);
     top.appendChild(thumb);
   }
 
   const main = document.createElement('div');
   main.className = 'card-main';
-  main.onclick = () => openItemDialog(item);
+  main.onclick = () => withCurrentItem(item.id, openItemDialog);
 
   const name = document.createElement('div');
   name.className = 'card-name';
@@ -622,6 +708,9 @@ function cardShell(item) {
 
   const sub = document.createElement('div');
   sub.className = 'card-sub';
+  if (item.urgency === '不要') {
+    sub.appendChild(tag(item.autoUnneeded ? '不要（自動）' : item.legacyUnneeded ? '不要（旧設定）' : '不要（手動）'));
+  }
   (item.stores || []).forEach(s => sub.appendChild(tag(s)));
 
   if (item.targetStock != null) {
@@ -675,33 +764,56 @@ function statBlock(label, value) {
   return box;
 }
 
+const quantityLabel = field => field === 'stock' ? '在庫数' : '購入予定数';
+
+function showQuantity(button, item) {
+  const field = button.dataset.quantity;
+  button.textContent = fmtNum(quantityOf(item, field)) + (item.unit || '');
+  button.setAttribute('aria-label', item.name + 'の' + quantityLabel(field) + ' ' + button.textContent + 'を直接入力');
+}
+
+function quantityStepper(item, field) {
+  const stepper = document.createElement('div');
+  stepper.className = field === 'stock' ? 'stepper' : 'stepper sm';
+  const label = item.name + 'の' + quantityLabel(field);
+
+  const stepButton = delta => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = delta < 0 ? '−' : '＋';
+    button.setAttribute('aria-label', label + (delta < 0 ? 'を1減らす' : 'を1増やす'));
+    button.onpointerdown = holdStepperLayout;
+    button.onclick = () => {
+      holdStepperLayout();
+      return field === 'stock' ? changeStock(item, delta) : changePlanQty(item, delta);
+    };
+    return button;
+  };
+
+  const val = document.createElement('button');
+  val.type = 'button';
+  val.className = 'val';
+  val.dataset.quantity = field;
+  val.dataset.itemId = item.id;
+  val.title = 'タップして直接入力';
+  val.setAttribute('aria-haspopup', 'dialog');
+  showQuantity(val, item);
+  val.onclick = () => withCurrentItem(item.id, latest => openQuantityDialog(latest, field));
+
+  stepper.append(stepButton(-1), val, stepButton(1));
+  return stepper;
+}
+
 /** 在庫一覧のカード: ステッパー ＋ リスト追加ボタン（1タップ） */
 function stockCard(item) {
   const card = cardShell(item);
   const bottom = card.querySelector('.card-bottom');
-
-  const stepper = document.createElement('div');
-  stepper.className = 'stepper';
-
-  const minus = document.createElement('button');
-  minus.textContent = '−';
-  minus.onclick = () => changeStock(item, -1);
-
-  const val = document.createElement('span');
-  val.className = 'val';
-  val.textContent = fmtNum(item.stock) + (item.unit || '');
-
-  const plus = document.createElement('button');
-  plus.textContent = '＋';
-  plus.onclick = () => changeStock(item, +1);
-
-  stepper.append(minus, val, plus);
-  bottom.appendChild(stepper);
+  bottom.appendChild(quantityStepper(item, 'stock'));
 
   const btn = document.createElement('button');
   btn.className = 'act add' + (item.onList ? ' on' : '');
   btn.textContent = item.onList ? '追加済' : 'リスト';
-  btn.onclick = () => toggleList(item);
+  btn.onclick = () => withCurrentItem(item.id, toggleList);
   bottom.appendChild(btn);
 
   return card;
@@ -726,24 +838,7 @@ function shoppingCard(item) {
   const planLabel = document.createElement('span');
   planLabel.className = 'stat-label';
   planLabel.textContent = '予定';
-  const planStepper = document.createElement('div');
-  planStepper.className = 'stepper sm';
-  const planQty = item.planQty ?? defaultPlanQty(item);
-
-  const minus = document.createElement('button');
-  minus.textContent = '−';
-  minus.onclick = () => changePlanQty(item, -1);
-
-  const val = document.createElement('span');
-  val.className = 'val';
-  val.textContent = fmtNum(planQty) + (item.unit || '');
-
-  const plus = document.createElement('button');
-  plus.textContent = '＋';
-  plus.onclick = () => changePlanQty(item, +1);
-
-  planStepper.append(minus, val, plus);
-  planStat.append(planLabel, planStepper);
+  planStat.append(planLabel, quantityStepper(item, 'planQty'));
   stats.appendChild(planStat);
 
   bottom.appendChild(stats);
@@ -755,13 +850,13 @@ function shoppingCard(item) {
   excludeBtn.className = 'act exclude';
   excludeBtn.textContent = 'リストから除外';
   excludeBtn.title = `${EXCLUDE_DAYS}日間、自動でリストに追加しないようにする`;
-  excludeBtn.onclick = () => excludeFromList(item);
+  excludeBtn.onclick = () => withCurrentItem(item.id, excludeFromList);
   actions.appendChild(excludeBtn);
 
   const btn = document.createElement('button');
   btn.className = 'act buy';
   btn.textContent = '購入済み';
-  btn.onclick = () => openBuyDialog(item);
+  btn.onclick = () => withCurrentItem(item.id, openBuyDialog);
   actions.appendChild(btn);
 
   bottom.appendChild(actions);
@@ -788,12 +883,30 @@ function requireReady() {
 
 // ---------------------------------------------------------------- ダイアログ
 
+let quantityEdit = null;
+
+function openQuantityDialog(item, field) {
+  quantityEdit = { item, field };
+  $('#quantityTitle').textContent = item.name + 'の' + quantityLabel(field);
+  $('#quantityLabel').textContent = quantityLabel(field) + (item.unit ? '（' + item.unit + '）' : '');
+  $('#quantityError').textContent = '';
+  const input = $('#quantityForm').elements.qty;
+  input.value = quantityOf(item, field);
+  $('#quantityDialog').showModal();
+  input.select();
+}
+
 let editingItem = null;
 // 写真は選択直後にすぐ確定させず、保存ボタンを押したタイミングでアップロードする。
 // pendingPhotoBlob: 新しく選んだ（まだアップロードしていない）縮小済み画像
 // removePhotoRequested: 「×」で既存の写真を消すことを選んだか
 let pendingPhotoBlob = null;
 let removePhotoRequested = false;
+
+function urgencyChoice(item) {
+  if (item?.urgency !== '不要') return item?.urgency || '通常';
+  return item.autoUnneeded ? AUTO_UNNEEDED_CHOICE : item.legacyUnneeded ? '不要' : MANUAL_UNNEEDED_CHOICE;
+}
 
 function openItemDialog(item) {
   if (!requireReady()) return;
@@ -814,7 +927,7 @@ function openItemDialog(item) {
   f.unit.value = item?.unit || '';
   f.targetStock.value = item?.targetStock ?? '';
   f.defaultQty.value = item?.defaultQty ?? '';
-  f.urgency.value = item?.urgency || '通常';
+  f.urgency.value = urgencyChoice(item);
   f.dueDate.value = item?.dueDate || '';
   f.memo.value = item?.memo || '';
   f.storeExtra.value = '';
@@ -850,7 +963,9 @@ function readItemForm() {
   const checked = [...$('#storeChecks').querySelectorAll('input:checked')].map(c => c.value);
   const extra = f.storeExtra.value.split(/[,、]/).map(s => s.trim()).filter(Boolean);
 
+  const autoUnneeded = f.urgency.value === AUTO_UNNEEDED_CHOICE;
   return {
+    ...editingItem, // メモ等の編集でも除外期限・購入予定数を引き継いでから再判定する
     id: editingItem?.id || newId(),
     name: f.name.value.trim(),
     category: f.category.value.trim(),
@@ -859,7 +974,9 @@ function readItemForm() {
     unit: f.unit.value.trim(),
     targetStock: f.targetStock.value === '' ? null : Number(f.targetStock.value),
     defaultQty: f.defaultQty.value === '' ? null : Number(f.defaultQty.value),
-    urgency: f.urgency.value,
+    urgency: autoUnneeded || f.urgency.value === MANUAL_UNNEEDED_CHOICE ? '不要' : f.urgency.value,
+    autoUnneeded,
+    legacyUnneeded: f.urgency.value === '不要',
     onList: editingItem?.onList || false,
     dueDate: f.dueDate.value || '',
     memo: f.memo.value.trim(),
@@ -996,6 +1113,22 @@ function bindUI() {
   onEnter('#buyForm', '#btnConfirmBuy');
   onEnter('#settingsForm', '#btnSaveSettings');
 
+  $('#quantityForm').onsubmit = async ev => {
+    ev.preventDefault();
+    const form = ev.currentTarget;
+    const save = $('#btnSaveQuantity');
+    if (save.disabled || !form.reportValidity()) return;
+    save.disabled = true;
+    try {
+      await setQuantity(quantityEdit.item, quantityEdit.field, form.elements.qty.valueAsNumber);
+      $('#quantityDialog').close();
+    } catch (e) {
+      $('#quantityError').textContent = e.message || '数量を保存できませんでした';
+    } finally {
+      save.disabled = false;
+    }
+  };
+
   // スマホのタップは稀に同じボタンで複数のクリックイベントを起こすことがある（連打・タップの誤検知）。
   // 保存系のボタンが多重に発火すると、2回目以降が閉じかけのダイアログや空のフォームを読んでしまい、
   // 正しく入力した値を直後に空で上書きしてしまう恐れがあるため、処理中は無視するようにする。
@@ -1012,7 +1145,12 @@ function bindUI() {
   guardClick('#btnSaveItem', async () => {
     const form = $('#itemForm');
     if (!form.reportValidity()) return;
-    const item = applyAutoListRules(readItemForm());
+    const original = editingItem;
+    // 明示的に変更した緊急度だけを送る。もう一方の端末で設定した手動「不要」を
+    // 古い編集画面のメモ保存や在庫変更で解除しない。
+    const choice = form.elements.urgency.value;
+    const listRule = choice === urgencyChoice(original) ? {} : { urgency: choice };
+    const item = applyAutoListRules(readItemForm(), choice === urgencyChoice(original) ? original?.stock : undefined);
     if (!item.name) return;
 
     if (removePhotoRequested) {
@@ -1027,8 +1165,7 @@ function bindUI() {
       try {
         setStatus('写真をアップロード中…');
         const dataUrl = await blobToDataUrl(pendingPhotoBlob);
-        const oldFileId = editingItem?.imageId || null;
-        const res = await post('uploadImage', { itemId: item.id, dataUrl, oldFileId });
+        const res = await post('uploadImage', { itemId: item.id, dataUrl });
         item.imageId = res.fileId;
         state.imageUrls.set(res.fileId, URL.createObjectURL(pendingPhotoBlob));
         await DB.put('images', { id: res.fileId, blob: pendingPhotoBlob });
@@ -1039,7 +1176,7 @@ function bindUI() {
     }
 
     $('#itemDialog').close();
-    await saveItem(item);
+    await saveItem(item, { original, listRule });
     pendingPhotoBlob = null;
     removePhotoRequested = false;
   });
@@ -1049,19 +1186,21 @@ function bindUI() {
     if (!confirm(`「${editingItem.name}」を削除しますか？`)) return;
     const target = editingItem;
     $('#itemDialog').close();
-    await saveItem({ ...target, deleted: true, onList: false });
+    await saveItem({ ...target, deleted: true, onList: false }, { original: target });
   });
 
   guardClick('#btnConfirmBuy', async () => {
     if (!buyingItem) return;
-    const f = $('#buyForm').elements;
+    const form = $('#buyForm');
+    if (!form.reportValidity()) return;
+    const f = form.elements;
     const item = buyingItem;
     const qty = Number(f.qty.value) || 0;
     const store = f.store.value;
     const unitPrice = f.unitPrice.value === '' ? null : Number(f.unitPrice.value);
+    await markPurchased(item, qty, store, unitPrice);
     buyingItem = null;
     $('#buyDialog').close();
-    await markPurchased(item, qty, store, unitPrice);
   });
 
   guardClick('#btnSaveSettings', async () => {

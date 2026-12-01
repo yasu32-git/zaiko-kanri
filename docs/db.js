@@ -3,7 +3,7 @@
  *
  * オブジェクトストア:
  *   items  — 品目マスタのローカルキャッシュ（keyPath: id）
- *   logs   — 購入履歴のローカルキャッシュ（keyPath: key = itemId|at）
+ *   logs   — 購入履歴のローカルキャッシュ（keyPath: key = 購入ID、旧履歴は itemId|at）
  *   queue  — 未送信の更新キュー（autoIncrement）
  *   meta   — 設定値（APIのURL、最終同期時刻など）
  *   images — 品目写真のサムネイルキャッシュ（keyPath: id = DriveのファイルID、value: { id, blob }）
@@ -30,16 +30,61 @@ function openDB() {
   });
 }
 
-function tx(store, mode, fn) {
+function transaction(stores, mode, fn) {
   return openDB().then(db => new Promise((resolve, reject) => {
-    const t = db.transaction(store, mode);
-    const s = t.objectStore(store);
+    const t = db.transaction(stores, mode);
     let out;
-    try { out = fn(s); } catch (e) { reject(e); return; }
+    try { out = fn(t); } catch (e) { t.abort(); reject(e); return; }
     t.oncomplete = () => resolve(out && out.result !== undefined ? out.result : out);
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error);
   }));
+}
+
+function tx(store, mode, fn) {
+  return transaction(store, mode, t => fn(t.objectStore(store)));
+}
+
+/** 通常編集の差分。棚卸しの絶対在庫は、編集の起点も送り、同時購入を巻き戻さない。 */
+export function itemPatch(previous, next) {
+  const patch = { id: next.id, updatedAt: next.updatedAt };
+  for (const [field, value] of Object.entries(next)) {
+    if (!previous || JSON.stringify(value) !== JSON.stringify(previous[field])) patch[field] = value;
+  }
+  // シートでは1つのセル。手動↔自動の切り替えだけでも、由来と値を一緒に送る。
+  if (next.urgency !== undefined && (patch.urgency !== undefined || patch.autoUnneeded !== undefined || patch.legacyUnneeded !== undefined)) {
+    patch.urgency = next.urgency;
+    if (next.autoUnneeded !== undefined) patch.autoUnneeded = next.autoUnneeded;
+    if (next.legacyUnneeded !== undefined) patch.legacyUnneeded = next.legacyUnneeded;
+  }
+  if (previous && patch.stock !== undefined) patch.baseStock = previous.stock;
+  return patch;
+}
+
+// 旧アプリの未送信分だけを変換。履歴と購入直後の在庫を両方送ると二重反映になる。
+// 変換自体も一括保存し、購入送信の途中でアプリが閉じても絶対在庫を送り直さない。
+function migrateQueuedPurchases(rows, store) {
+  const purchases = new Map();
+  const snapshots = new Map();
+  for (const row of rows) {
+    const p = row.payload;
+    if (row.kind === 'log' && !p.purchaseId) {
+      row.payload = { ...p, purchaseId: crypto.randomUUID(), fromLegacyQueue: true };
+      store.put(row);
+      purchases.set(p.itemId, p);
+    } else if (row.kind === 'item' && !row.isPatch) {
+      const log = purchases.get(p.id);
+      const previous = snapshots.get(p.id);
+      if (log && p.stock === log.stockAfter && p.planQty === null && p.dueDate === '') {
+        store.delete(row.seq);
+        snapshots.set(p.id, p);
+      } else if (previous) {
+        store.put({ ...row, isPatch: true, payload: itemPatch(previous, p) });
+        snapshots.set(p.id, p);
+      }
+      purchases.delete(p.id);
+    }
+  }
 }
 
 export const DB = {
@@ -74,13 +119,48 @@ export const DB = {
   },
 
   // ---- queue（未送信の更新） ----
-  /** kind: 'item' | 'log' */
-  enqueue(kind, payload) {
-    return DB.put('queue', { kind, payload, at: new Date().toISOString() });
+  /** 購入時は仮の在庫・履歴・送信待ちの購入を一括保存する。 */
+  saveChange(item, change) {
+    const purchase = change.kind === 'log';
+    const stores = purchase ? ['items', 'logs', 'queue'] : ['items', 'queue'];
+    return transaction(stores, 'readwrite', t => {
+      t.objectStore('items').put(item);
+      if (purchase) t.objectStore('logs').put(change.payload);
+      t.objectStore('queue').add(change);
+    });
+  },
+
+  /** 通信中に入った別の購入・編集を古い応答で消さない。判定とキャッシュ更新は同じトランザクション。 */
+  async cacheIfQueueEmpty(items, logs, stores, lastSync) {
+    const count = await transaction(['items', 'logs', 'queue', 'meta'], 'readwrite', t => {
+      const pending = t.objectStore('queue').count();
+      pending.onsuccess = () => {
+        if (pending.result) return;
+        for (const [name, rows] of [['items', items], ['logs', logs]]) {
+          const store = t.objectStore(name);
+          store.clear();
+          rows.forEach(row => store.put(row));
+        }
+        t.objectStore('meta').put({ k: 'stores', v: stores });
+        t.objectStore('meta').put({ k: 'lastSync', v: lastSync });
+      };
+      return pending;
+    });
+    return count === 0;
   },
 
   async takeQueue() {
     return await DB.getAll('queue');
+  },
+
+  async queueForSync() {
+    const rows = await DB.takeQueue();
+    if (!rows.some(q => q.kind === 'log' && !q.payload.purchaseId)) return rows;
+    await tx('queue', 'readwrite', store => {
+      const req = store.getAll();
+      req.onsuccess = () => migrateQueuedPurchases(req.result, store);
+    });
+    return DB.takeQueue();
   },
 
   async removeQueue(seqs) {

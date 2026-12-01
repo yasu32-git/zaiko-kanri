@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="在庫">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=urgency-cycle">
 </head>
 <body>
 
@@ -48,6 +48,24 @@
 
 <button id="btnAdd" class="fab" title="品目を追加">＋</button>
 
+<!-- ステッパー中央の数量をタップして、数えた値をそのまま設定する -->
+<dialog id="quantityDialog" aria-labelledby="quantityTitle">
+  <form method="dialog" id="quantityForm">
+    <h2 id="quantityTitle">数量を入力</h2>
+    <label><span id="quantityLabel">数量</span>
+      <input name="qty" type="number" inputmode="decimal" enterkeyhint="done"
+             min="0" step="0.5" required autofocus aria-describedby="quantityHint">
+    </label>
+    <p class="hint" id="quantityHint">0以上の数を0.5刻みで入力できます。</p>
+    <p class="field-error" role="alert" id="quantityError"></p>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" data-close="quantityDialog">キャンセル</button>
+      <button type="submit" id="btnSaveQuantity" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- 品目の追加・編集 -->
 <dialog id="itemDialog">
   <form method="dialog" id="itemForm">
@@ -83,10 +101,12 @@
 
     <label>緊急度
       <select name="urgency">
-        <option value="通常">通常</option>
+        <option value="通常">通常（在庫から自動判定）</option>
         <option value="急ぎ">急ぎ</option>
         <option value="必須">必須（在庫ゼロ等）</option>
-        <option value="不要">不要（在庫過多・購入不要）</option>
+        <option value="不要（手動）">不要（手動・在庫0でも除外）</option>
+        <option value="不要" disabled>不要（旧設定・自動判定に戻すには通常を選択）</option>
+        <option value="不要（自動）" disabled>不要（在庫から自動判定）</option>
       </select>
     </label>
 
@@ -107,10 +127,10 @@
   <form method="dialog" id="buyForm">
     <h2 id="buyTitle">購入済みにする</h2>
     <div class="row">
-      <label>購入数<input name="qty" type="number" inputmode="decimal" step="0.5" min="0" value="1"></label>
+      <label>購入数<input name="qty" type="number" inputmode="decimal" step="0.5" min="0.5" required value="1"></label>
       <label>購入先<select name="store"></select></label>
     </div>
-    <label>単価（1個あたり・任意）<input name="unitPrice" type="number" inputmode="decimal" step="1" min="0" placeholder="例: 238"></label>
+    <label>単価（1個あたり・任意）<input name="unitPrice" type="number" inputmode="decimal" step="any" min="0" placeholder="例: 238"></label>
     <p class="hint" id="buyHint"></p>
     <div class="dialog-actions">
       <span class="spacer"></span>
@@ -139,6 +159,6 @@
   </form>
 </dialog>
 
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=urgency-cycle"></script>
 </body>
 </html>

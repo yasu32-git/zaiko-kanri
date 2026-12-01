@@ -4,7 +4,8 @@
  * 使い方:
  *  1. スプレッドシートの「拡張機能 → Apps Script」にこのファイルを全文貼り付け
  *  2. setupSheets() を一度実行してシートを初期化
- *  3. デプロイ → 新しいデプロイ → ウェブアプリ
+ *  3. 「サービス」から Google Sheets API (v4、識別子 Sheets) を追加
+ *  4. デプロイ → 新しいデプロイ → ウェブアプリ
  *     （実行ユーザー: 自分 / アクセス: 全員）
  *
  * API_KEY を空文字以外にすると、リクエストに同じ key が必要になります。
@@ -19,8 +20,11 @@ var ITEM_HEADERS = [
   'id', '品名', 'カテゴリ', '購入先', '在庫数', '単位', '目標在庫数', '購入単位数',
   '緊急度', '買い物リスト', '購入期日', 'メモ', '更新日時', '削除', '画像ID', '購入予定数', '除外期限'
 ];
-var LOG_HEADERS = ['日時', '品目ID', '品名', '購入数', '購入先', '購入後在庫', '単価'];
+var LOG_HEADERS = ['日時', '品目ID', '品名', '購入数', '購入先', '購入後在庫', '単価', '購入ID'];
 var STORE_HEADERS = ['店名', '表示順'];
+// 由来が不明な従来の「不要」は手動指定として保護する。シートの同じ列で区別できる。
+var AUTO_UNNEEDED = '不要（自動）';
+var MANUAL_UNNEEDED = '不要（手動）';
 
 // 品目の写真を保存するDriveフォルダ名。スプレッドシートと同じ場所（親フォルダ）に自動作成する。
 var IMAGE_FOLDER_NAME = '在庫管理_画像';
@@ -51,8 +55,16 @@ function doPost(e) {
     var result;
     switch (req.action) {
       case 'upsertItems':   result = upsertItems(req.payload || []); break;
-      case 'appendLogs':    result = appendLogs(req.payload || []); break;
-      case 'sync':          result = syncBatch(req.payload || {}); break;
+      case 'purchase':      result = recordPurchase(req.payload || {}); break;
+      case 'syncV2':        result = syncBatch(req.payload || {}); break;
+      case 'sync':
+        // 旧版の購入は絶対在庫と履歴を別送する。書き込み前に止め、更新後の端末で再送する。
+        if (req.payload && ((req.payload.items || []).length || (req.payload.logs || []).length)) {
+          throw new Error('未送信の変更があります。アプリを閉じて最新版で開き、再同期してください。');
+        }
+        result = { data: readAll() };
+        break;
+      case 'appendLogs':    throw new Error('購入の記録には最新版のアプリが必要です。');
       case 'uploadImage':   result = uploadImage(req.payload || {}); break;
       default: throw new Error('unknown action: ' + req.action);
     }
@@ -99,7 +111,9 @@ function readItems() {
       targetStock: emptyToNull(r['目標在庫数']),
       defaultQty: emptyToNull(r['購入単位数']),
       planQty: emptyToNull(r['購入予定数']),
-      urgency: String(r['緊急度'] || '通常'),
+      urgency: r['緊急度'] === AUTO_UNNEEDED || r['緊急度'] === MANUAL_UNNEEDED ? '不要' : String(r['緊急度'] || '通常'),
+      autoUnneeded: r['緊急度'] === AUTO_UNNEEDED,
+      legacyUnneeded: r['緊急度'] === '不要',
       onList: toBool(r['買い物リスト']),
       dueDate: toDateStr(r['購入期日']),
       memo: String(r['メモ'] || ''),
@@ -116,6 +130,7 @@ function readLogs() {
   return rows.map(function (r) {
     return {
       at: toIso(r['日時']),
+      purchaseId: emptyToNullStr(r['購入ID']),
       itemId: String(r['品目ID'] || ''),
       name: String(r['品名'] || ''),
       qty: numOrZero(r['購入数']),
@@ -190,7 +205,11 @@ function upsertItems(items) {
 
     var serverUpdated = toIso(values[rowIdx][colOf['更新日時']]);
     // 更新日時が空（＝シート直編集の可能性）またはクライアントが新しければ書き込む
-    if (serverUpdated && it.updatedAt && serverUpdated > it.updatedAt) {
+    var serverStock = Number(values[rowIdx][colOf['在庫数']]);
+    var repeatedStockEdit = serverUpdated === it.updatedAt && it.stock === serverStock;
+    var stockChanged = it.baseStock !== undefined && it.stock !== undefined &&
+      it.baseStock !== serverStock && !repeatedStockEdit;
+    if (stockChanged || (serverUpdated && it.updatedAt && serverUpdated > it.updatedAt)) {
       applied.push({ id: it.id, result: 'rejected-stale' });
       return;
     }
@@ -199,6 +218,7 @@ function upsertItems(items) {
     applied.push({ id: it.id, result: 'updated' });
   });
 
+  if (applied.length) SpreadsheetApp.flush(); // 次にロックを取る購入処理から最新在庫が見えるようにする
   return { applied: applied };
 }
 
@@ -230,7 +250,13 @@ function itemToRow(it, header, existingRow) {
   if (has('targetStock')) set('目標在庫数', (it.targetStock === null || it.targetStock === '') ? '' : Number(it.targetStock));
   if (has('defaultQty')) set('購入単位数', (it.defaultQty === null || it.defaultQty === '') ? '' : Number(it.defaultQty));
   if (has('planQty')) set('購入予定数', (it.planQty === null || it.planQty === '') ? '' : Number(it.planQty));
-  if (has('urgency')) set('緊急度', it.urgency || '通常');
+  if (has('urgency') || has('autoUnneeded')) {
+    var stored = out[colOf['緊急度']];
+    var wasAuto = stored === AUTO_UNNEEDED;
+    var urgency = has('urgency') ? it.urgency : (wasAuto || stored === MANUAL_UNNEEDED ? '不要' : stored);
+    var auto = has('autoUnneeded') ? it.autoUnneeded === true : wasAuto;
+    set('緊急度', urgency === '不要' ? (auto ? AUTO_UNNEEDED : (it.legacyUnneeded ? '不要' : MANUAL_UNNEEDED)) : urgency || '通常');
+  }
   if (has('onList')) set('買い物リスト', it.onList ? true : false);
   if (has('dueDate')) set('購入期日', it.dueDate || '');
   if (has('memo')) set('メモ', it.memo || '');
@@ -239,36 +265,126 @@ function itemToRow(it, header, existingRow) {
   if (has('imageId')) set('画像ID', it.imageId || '');
   if (has('excludedUntil')) set('除外期限', it.excludedUntil || '');
 
+  if (it.listRule) {
+    var base = existingRow || [];
+    var choice = it.listRule.urgency;
+    if (choice !== undefined && ['通常', '急ぎ', '必須', '不要', AUTO_UNNEEDED, MANUAL_UNNEEDED].indexOf(choice) < 0) {
+      throw new Error('緊急度の選択を確認してください');
+    }
+    var decision = stockListState(
+      choice === '不要' ? MANUAL_UNNEEDED : choice || base[colOf['緊急度']] || '通常', toBool(base[colOf['買い物リスト']]),
+      numOrZero(out[colOf['在庫数']]), emptyToNull(out[colOf['目標在庫数']]), toDateStr(out[colOf['除外期限']]),
+      choice === undefined && existingRow ? numOrZero(base[colOf['在庫数']]) : undefined
+    );
+    set('緊急度', decision.urgency);
+    set('買い物リスト', decision.onList);
+  }
   return out;
 }
 
-/** 購入履歴は追記専用。同一(itemId, at)は重複送信とみなしてスキップ。 */
-function appendLogs(logs) {
-  if (!logs.length) return { appended: 0 };
-  var sh = ensureSheet(SHEET_LOG, LOG_HEADERS);
-  var existing = {};
-  readLogs().forEach(function (l) { existing[l.itemId + '|' + l.at] = true; });
-
-  var rows = [];
-  logs.forEach(function (l) {
-    if (!l || !l.itemId || !l.at) return;
-    if (existing[l.itemId + '|' + l.at]) return;
-    rows.push([
-      l.at, l.itemId, l.name || '', numOrZero(l.qty), l.store || '', numOrZero(l.stockAfter),
-      (l.unitPrice === null || l.unitPrice === undefined || l.unitPrice === '') ? '' : Number(l.unitPrice)
-    ]);
-  });
-  if (rows.length) {
-    sh.getRange(sh.getLastRow() + 1, 1, rows.length, LOG_HEADERS.length).setValues(rows);
-  }
-  return { appended: rows.length };
+/** 購入・在庫編集・🎯を、現在のシートの手動指定と除外期限で確定する。 */
+function stockListState(urgency, onList, stock, target, excludedUntil, previousStock) {
+  if (urgency === '不要' || urgency === MANUAL_UNNEEDED) return { urgency: urgency, onList: false };
+  if (stock <= 0) return { urgency: '必須', onList: true };
+  var short = target > 0 && stock < target;
+  var overstock = target > 0 && stock >= target * 1.2;
+  if ((urgency === AUTO_UNNEEDED && !overstock) || (urgency === '必須' && previousStock <= 0)) urgency = '通常';
+  if (overstock) return { urgency: AUTO_UNNEEDED, onList: false };
+  if (excludedUntil && excludedUntil >= new Date().toISOString().slice(0, 10)) return { urgency: urgency, onList: false };
+  return { urgency: urgency, onList: short || onList };
 }
 
-/** 品目更新・履歴追記・最新データ取得を1往復で済ませる。オフライン復帰時の同期で使う。 */
+/** doPost のスクリプトロック内で実行する。履歴の購入IDが、応答消失後も残る受領証になる。 */
+function recordPurchase(p) {
+  if (typeof p.purchaseId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(p.purchaseId) || typeof p.itemId !== 'string' || !p.itemId ||
+      typeof p.at !== 'string' || !isFinite(Date.parse(p.at))) throw new Error('購入ID・品目ID・日時を確認してください');
+  if (p.store != null && typeof p.store !== 'string') throw new Error('購入先を確認してください');
+  var logSheet = ensureSheet(SHEET_LOG, LOG_HEADERS);
+  // 既存シートには不足する列だけを追記する。
+  ensureColumns(SHEET_LOG, LOG_HEADERS);
+  SpreadsheetApp.flush();
+  var history = logSheet.getDataRange().getValues();
+  var logHeader = history[0].map(function (h) { return String(h).trim(); });
+  var idCol = logHeader.indexOf('購入ID');
+  function samePurchase(row) {
+    return String(row[logHeader.indexOf('品目ID')]) === p.itemId && toIso(row[logHeader.indexOf('日時')]) === p.at &&
+      Number(row[logHeader.indexOf('購入数')]) === p.qty && String(row[logHeader.indexOf('購入先')] || '') === (p.store || '') &&
+      emptyToNull(row[logHeader.indexOf('単価')]) === (p.unitPrice == null ? null : p.unitPrice);
+  }
+  var prior = history.findIndex(function (r, i) { return i > 0 && r[idCol] === p.purchaseId; });
+  if (prior < 0 && p.fromLegacyQueue === true) {
+    // 旧版で書き込み済み・応答だけ消失した場合。この1行にだけIDを結び、在庫は触らない。
+    prior = history.findIndex(function (r, i) { return i > 0 && !r[idCol] && samePurchase(r); });
+    if (prior > 0) {
+      logSheet.getRange(prior + 1, idCol + 1).setValue(p.purchaseId);
+      SpreadsheetApp.flush();
+    }
+  }
+  if (prior > 0) {
+    if (!samePurchase(history[prior])) throw new Error('購入IDが別の購入と重複しています');
+    return { purchaseId: p.purchaseId, stockAfter: Number(history[prior][logHeader.indexOf('購入後在庫')]) };
+  }
+  if (typeof p.qty !== 'number' || !isFinite(p.qty) || p.qty <= 0) throw new Error('購入数は正の数を入力してください');
+  if (p.unitPrice != null && (typeof p.unitPrice !== 'number' || !isFinite(p.unitPrice) || p.unitPrice < 0)) throw new Error('単価を確認してください');
+  if (typeof Sheets === 'undefined') throw new Error('Apps Scriptの「サービス」に Google Sheets API を追加してください');
+
+  var book = ss();
+  var items = book.getSheetByName(SHEET_ITEMS);
+  var values = items.getDataRange().getValues();
+  var header = values[0].map(function (h) { return String(h).trim(); });
+  function column(h) {
+    var index = header.indexOf(h);
+    if (index < 0) throw new Error('品目マスタの列が見つかりません: ' + h);
+    return index;
+  }
+  var idColumn = column('id');
+  var index = values.findIndex(function (r, i) { return i > 0 && String(r[idColumn]) === p.itemId; });
+  var row = values[index];
+  if (!row || toBool(row[column('削除')])) throw new Error('購入対象の品目が見つかりません: ' + p.itemId);
+  var stock = Number(row[column('在庫数')]);
+  var stockAfter = stock + p.qty;
+  if (stock < 0 || !isFinite(stockAfter)) throw new Error('品目マスタの在庫数を確認してください');
+  var target = emptyToNull(row[column('目標在庫数')]);
+  // 購入後の既存ルール。受信した端末の在庫・判定値は使わず、確定在庫で再判定する。
+  var previousUrgency = row[column('緊急度')];
+  var startUrgency = ['不要', AUTO_UNNEEDED, MANUAL_UNNEEDED].indexOf(previousUrgency) >= 0 ? previousUrgency : '通常';
+  var decision = stockListState(startUrgency, false, stockAfter, target, toDateStr(row[column('除外期限')]));
+  var updatedAt = toIso(row[column('更新日時')]);
+  var changes = {
+    '在庫数': stockAfter, '緊急度': decision.urgency, '買い物リスト': decision.onList,
+    '購入期日': null, '購入予定数': null, '更新日時': updatedAt > p.at ? updatedAt : p.at
+  };
+  var requests = Object.keys(changes).map(function (h) {
+    return { updateCells: {
+      start: { sheetId: items.getSheetId(), rowIndex: index, columnIndex: column(h) },
+      rows: [{ values: [purchaseCell(changes[h])] }], fields: 'userEnteredValue'
+    } };
+  });
+  var log = {
+    '購入ID': p.purchaseId, '日時': p.at, '品目ID': p.itemId, '品名': String(row[column('品名')]),
+    '購入数': p.qty, '購入先': p.store || '', '購入後在庫': stockAfter, '単価': p.unitPrice
+  };
+  requests.push({ appendCells: {
+    sheetId: logSheet.getSheetId(), fields: 'userEnteredValue',
+    rows: [{ values: logHeader.map(function (h) { return purchaseCell(log[h]); }) }]
+  } });
+  // 別々の setValues / appendRow では、片方だけ成功したとき再送で二重加算になる。
+  Sheets.Spreadsheets.batchUpdate({ requests: requests }, book.getId());
+  return { purchaseId: p.purchaseId, stockAfter: stockAfter };
+}
+
+function purchaseCell(value) {
+  if (value == null || value === '') return {};
+  if (typeof value === 'number') return { userEnteredValue: { numberValue: value } };
+  if (typeof value === 'boolean') return { userEnteredValue: { boolValue: value } };
+  return { userEnteredValue: { stringValue: String(value) } };
+}
+
+/** 通常の品目更新と最新データ取得。購入は専用の purchase で確定する。 */
 function syncBatch(payload) {
+  if (payload.logs && payload.logs.length) throw new Error('購入履歴は購入操作と一緒に送信してください');
   var res = {};
   if (payload.items && payload.items.length) res.items = upsertItems(payload.items);
-  if (payload.logs && payload.logs.length) res.logs = appendLogs(payload.logs);
   res.data = readAll();
   return res;
 }
@@ -282,7 +398,8 @@ function syncBatch(payload) {
  * 誰でもリンクを知っていれば閲覧できる設定にする（PWA側から認証無しで<img>表示するため。
  * GAS APIのアクセス設定自体が既に「全員」なので、セキュリティレベルはそれに合わせている）。
  *
- * payload: { itemId, dataUrl, oldFileId(任意) }
+ * 差し替え時も新しい画像を作る。旧版の端末が送る oldFileId は無視し、既存ファイルは保持する。
+ * payload: { itemId, dataUrl }
  * 戻り値: { fileId }
  */
 function uploadImage(payload) {
@@ -298,11 +415,6 @@ function uploadImage(payload) {
   var folder = getOrCreateImageFolder();
   var file = folder.createFile(blob);
   file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-
-  // 差し替え時は古い画像をゴミ箱に移動して、フォルダにファイルが溜まり続けないようにする
-  if (payload.oldFileId) {
-    try { DriveApp.getFileById(payload.oldFileId).setTrashed(true); } catch (ignore) {}
-  }
 
   return { fileId: file.getId() };
 }
@@ -348,13 +460,22 @@ function setupSheets() {
     ]);
   }
 
-  // 入力補助: 緊急度のプルダウン
-  var rule = SpreadsheetApp.newDataValidation()
-    .requireValueInList(['通常', '急ぎ', '必須', '不要'], true).build();
-  items.getRange(2, ITEM_HEADERS.indexOf('緊急度') + 1, 1000, 1).setDataValidation(rule);
-
+  setupUrgencyChoices();
   items.setFrozenRows(1);
   SpreadsheetApp.flush();
+}
+
+/** 稼働中のDBではこの関数だけを実行して、緊急度の入力候補を更新できる。 */
+function setupUrgencyChoices() {
+  var sheet = ss().getSheetByName(SHEET_ITEMS);
+  if (!sheet || !sheet.getLastColumn()) throw new Error('品目マスタが見つかりません');
+  var header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var index = header.findIndex(function (h) { return String(h).trim() === '緊急度'; });
+  if (index < 0) throw new Error('品目マスタの「緊急度」列が見つかりません');
+  var rule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(['通常', '急ぎ', '必須', '不要', AUTO_UNNEEDED, MANUAL_UNNEEDED], true).build();
+  var count = sheet.getMaxRows() - 1;
+  if (count > 0) sheet.getRange(2, index + 1, count, 1).setDataValidation(rule);
 }
 
 function ensureSheet(name, headers) {

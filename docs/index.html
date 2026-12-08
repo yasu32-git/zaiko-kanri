@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="在庫">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
-<link rel="stylesheet" href="style.css?v=urgency-cycle">
+<link rel="stylesheet" href="style.css?v=receipt-1">
 </head>
 <body>
 
@@ -19,6 +19,7 @@
     <h1>在庫管理</h1>
     <div class="topbar-actions">
       <span id="syncBadge" class="badge" hidden>0</span>
+      <button type="button" id="btnReceipt" class="receipt-launch">レシート</button>
       <button id="btnAutoCheck" class="icon-btn" title="目標在庫を再チェックしてリストに反映">🎯</button>
       <button id="btnSync" class="icon-btn" title="同期">⟳</button>
       <button id="btnSettings" class="icon-btn" title="設定">⚙</button>
@@ -140,6 +141,32 @@
   </form>
 </dialog>
 
+<!-- レシートから複数の品目を補充 -->
+<dialog id="receiptDialog" aria-labelledby="receiptTitle">
+  <form id="receiptForm">
+    <h2 id="receiptTitle">レシートから補充</h2>
+    <p class="hint">写真の文字をこの端末で読み取ります。初回の読み取りにはインターネット接続が必要です。</p>
+    <div class="receipt-pickers">
+      <button type="button" id="receiptCamera">撮影する</button>
+      <button type="button" id="receiptPhotos">写真から選ぶ</button>
+    </div>
+    <input id="receiptCapture" type="file" accept="image/*" capture="environment" hidden>
+    <input id="receiptFile" type="file" accept="image/*" hidden>
+    <p class="receipt-notice" id="receiptNotice" role="status" aria-live="polite"></p>
+    <section id="receiptReview" hidden>
+      <label>購入先（任意）<select id="receiptStore"></select></label>
+      <p class="hint">補充数は在庫に足す数量です。すでに「購入済み」にした品目は「対象外」を選んでください。</p>
+      <div id="receiptRows"></div>
+      <button type="button" id="receiptAddLine" class="receipt-secondary">＋ 明細を追加</button>
+    </section>
+    <div class="dialog-actions">
+      <button type="button" id="receiptClose">閉じる</button>
+      <span class="spacer"></span>
+      <button type="submit" id="receiptSave" class="primary" disabled>在庫に反映</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- 設定 -->
 <dialog id="settingsDialog">
   <form method="dialog" id="settingsForm">
@@ -159,6 +186,6 @@
   </form>
 </dialog>
 
-<script type="module" src="app.js?v=urgency-cycle"></script>
+<script type="module" src="app.js?v=receipt-1"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-import { DB, itemPatch, logKey } from './db.js?v=urgency-cycle';
+import { DB, itemPatch, logKey } from './db.js?v=receipt-1';
 
 // ---------------------------------------------------------------- 状態
 
@@ -136,12 +136,29 @@ async function sync() {
 
   try {
     const rejectedIds = new Set();
+    let receiptAlreadySynced = false;
+    const missingReceiptItems = new Set();
     for (;;) {
       const queue = await DB.queueForSync();
       if (queue[0]?.kind === 'log') {
         const { purchaseId, itemId, at, qty, store, unitPrice, fromLegacyQueue } = queue[0].payload;
-        const receipt = await post('purchase', { purchaseId, itemId, at, qty, store, unitPrice, fromLegacyQueue });
-        if (receipt?.purchaseId !== purchaseId) throw new Error('購入の受領を確認できませんでした');
+        try {
+          const receipt = await post('purchase', { purchaseId, itemId, at, qty, store, unitPrice, fromLegacyQueue });
+          if (receipt?.purchaseId !== purchaseId) throw new Error('購入の受領を確認できませんでした');
+        } catch (error) {
+          if (!/^rcpt_[0-9a-f]{64}_[0-9a-f]{32}$/.test(purchaseId)) throw error;
+          if (error.message === '購入対象の品目が見つかりません: ' + itemId) {
+            // オフラインの間に他端末が品目を削除した。残りの明細は引き続き送る。
+            missingReceiptItems.add(queue[0].payload.name || itemId);
+          } else if (error.message === '購入IDが別の購入と重複しています') {
+            // 同じ写真を2台で確定した。既存履歴で同一明細を確認してから受領済みとする。
+            const snapshot = await post('syncV2', { items: [] });
+            if (!snapshot?.data?.logs?.some(log => log.purchaseId === purchaseId && log.itemId === itemId)) throw error;
+            receiptAlreadySynced = true;
+          } else {
+            throw error;
+          }
+        }
         await DB.removeQueue([queue[0].seq]);
         continue;
       }
@@ -171,12 +188,14 @@ async function sync() {
       if (seqs.length) await DB.removeQueue(seqs);
       if (await inLocalOrder(() => applyServerData(res.data))) break;
     }
+    const warnings = [];
     if (rejectedIds.size) {
       const names = [...rejectedIds].map(id => state.items.find(i => i.id === id)?.name || id);
-      setStatus(`在庫または更新日時が変わったため、反映されなかった編集があります: ${names.join('、')}`, true);
-    } else {
-      setStatus('最終同期 ' + new Date().toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+      warnings.push(`在庫または更新日時が変わったため、反映されなかった編集があります: ${names.join('、')}`);
     }
+    if (missingReceiptItems.size) warnings.push('品目が削除されていたため補充を見送りました（' + [...missingReceiptItems].join('、') + '）。');
+    if (receiptAlreadySynced) warnings.push('同じレシートの明細には先に登録された数量を使用しました。');
+    setStatus(warnings.join(' ') || '最終同期 ' + new Date().toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }), !!(rejectedIds.size || missingReceiptItems.size));
   } catch (e) {
     setStatus('同期できませんでした: ' + e.message, true);
   } finally {
@@ -423,25 +442,41 @@ async function toggleList(item) {
 
 /** 購入済み: リストから外し、在庫を加算し、履歴を記録。購入予定数は次回のために未設定へ戻す。 */
 function markPurchased(item, qty, store, unitPrice) {
-  return inLocalOrder(() => persistPurchase(item, qty, store, unitPrice));
+  return inLocalOrder(async () => {
+    const purchase = buildPurchase(currentItem(item.id), qty, store, unitPrice, crypto.randomUUID(), nowIso());
+    await DB.saveChange(purchase.item, { kind: 'log', payload: purchase.log });
+    showPurchases([purchase]);
+  });
 }
 
-async function persistPurchase(item, qty, store, unitPrice) {
+function buildPurchase(current, qty, store, unitPrice, purchaseId, at) {
   if (!Number.isFinite(qty) || qty <= 0) throw new Error('購入数は正の数を入力してください');
-  const current = currentItem(item.id);
-  const purchaseId = crypto.randomUUID();
-  const at = nowIso();
   const stockAfter = current.stock + qty;
-  const log = { key: purchaseId, purchaseId, at, itemId: item.id, name: current.name,
+  const log = { key: purchaseId, purchaseId, at, itemId: current.id, name: current.name,
     qty, store: store || '', stockAfter, unitPrice: unitPrice ?? null };
   const urgency = current.urgency === '不要' ? '不要' : '通常';
   const next = applyAutoListRules({ ...current, stock: stockAfter, onList: false, urgency, dueDate: '', planQty: null, updatedAt: at });
-  await DB.saveChange(next, { kind: 'log', payload: log });
-  replaceLocalItem(next);
-  state.logs.push(log);
+  return { item: next, log };
+}
+
+function showPurchases(purchases) {
+  for (const { item, log } of purchases) {
+    replaceLocalItem(item);
+    state.logs.push(log);
+  }
   render();
   updateBadge();
   sync();
+}
+
+function saveReceiptPurchases(prefix, entries, store) {
+  return inLocalOrder(async () => {
+    const at = nowIso();
+    const purchases = entries.map(entry => buildPurchase(currentItem(entry.itemId), entry.qty, store, null, entry.purchaseId, at));
+    if (!await DB.saveReceipt(prefix, purchases)) throw new Error('この写真の購入はすでに登録されています。');
+    showPurchases(purchases);
+    setStatus(purchases.length + '品目を在庫と購入履歴に反映しました。' + (navigator.onLine ? '' : '接続が戻ると同期します。'));
+  });
 }
 
 /** ある品目について、単価が記録された最新の購入履歴から前回単価を取得する（無ければ null） */
@@ -1069,6 +1104,17 @@ function bindUI() {
   $('#btnAutoCheck').onclick = () => runAutoListCheck();
   $('#btnSettings').onclick = () => openSettings();
   $('#btnAdd').onclick = () => openItemDialog(null);
+  $('#btnReceipt').onclick = async () => {
+    if (!requireReady()) return;
+    const { openReceipt } = await import('./receipt-dialog.js?v=receipt-1');
+    openReceipt({
+      items: state.items.filter(item => !item.deleted),
+      stores: [...new Set([...state.stores, ...collectStores()])].filter(Boolean),
+      hasReceipt: prefix => state.logs.some(log => log.purchaseId?.startsWith(prefix)),
+      prepareImage: file => resizeImageFile(file, 3200, 0.94),
+      save: saveReceiptPurchases
+    });
+  };
 
   $('#photoBox').onclick = () => $('#itemPhotoInput').click();
   $('#photoBox').onkeydown = ev => {

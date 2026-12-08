@@ -3,14 +3,17 @@
  * アプリの外殻（HTML/CSS/JS）をキャッシュしてオフライン起動を可能にする。
  * データ本体は IndexedDB 側で保持するため、API通信はキャッシュしない。
  */
-const CACHE = 'stock-pwa-v6';
+const CACHE = 'stock-pwa-v7';
+const OCR = new URL('vendor/receipt-ocr-6/', self.registration.scope).href;
 
 const ASSETS = [
   './',
   './index.html',
-  './style.css?v=urgency-cycle',
-  './app.js?v=urgency-cycle',
-  './db.js?v=urgency-cycle',
+  './style.css?v=receipt-1',
+  './app.js?v=receipt-1',
+  './db.js?v=receipt-1',
+  './receipt-dialog.js?v=receipt-1',
+  './receipt.js?v=receipt-1',
   './manifest.webmanifest',
   './icons/icon-180.png',
   './icons/icon-192.png',
@@ -36,6 +39,22 @@ self.addEventListener('activate', ev => {
 self.addEventListener('fetch', ev => {
   const req = ev.request;
   if (req.method !== 'GET') return;
+
+  // 辞書とWASMは最初の撮影時にだけ取得する。オフライン時にも同じ資材で読み取る。
+  if (req.url.startsWith(OCR)) {
+    ev.respondWith((async () => {
+      const cache = await caches.open(CACHE);
+      const hit = await cache.match(req);
+      if (hit) return hit;
+      const response = await fetch(req);
+      if (response.ok) {
+        try { await cache.put(req, response.clone()); }
+        catch (error) { console.warn('OCR資材をオフライン用に保存できませんでした', error); }
+      }
+      return response;
+    })());
+    return;
+  }
 
   // GAS APIへの通信はキャッシュを挟まない
   if (req.url.includes('script.google.com') || req.url.includes('googleusercontent.com')) return;

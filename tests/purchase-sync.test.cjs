@@ -82,6 +82,11 @@ function phone(api) {
   let seq = 0;
   const db = {
     async saveChange(item, change) { queue.push({ ...structuredClone(change), seq: ++seq }); },
+    async saveReceipt(prefix, purchases) {
+      if (state.logs.some(log => log.purchaseId?.startsWith(prefix))) return false;
+      for (const { log } of purchases) queue.push({kind: 'log', payload: structuredClone(log), seq: ++seq});
+      return true;
+    },
     async queueForSync() {
       dbHelpers.migrateQueuedPurchases(structuredClone(queue), {
         put(row) { queue[queue.findIndex(q => q.seq === row.seq)] = row; },
@@ -118,6 +123,52 @@ function phone(api) {
     }
   });
 }
+
+test('2台で同じレシートをオフライン確定しても1件に収束し、続く普通の購入も同期する', async () => {
+  const api = server(), first = phone(api), second = phone(api);
+  const prefix = 'rcpt_' + 'a'.repeat(64) + '_';
+  const entry = { itemId: 'milk', qty: 2, purchaseId: prefix + 'b'.repeat(32) };
+  await first.ctx.saveReceiptPurchases(prefix, [entry], 'A');
+  await assert.rejects(first.ctx.saveReceiptPurchases(prefix, [entry], 'A'), /すでに登録/);
+  await second.ctx.saveReceiptPurchases(prefix, [{...entry, qty: 9}], 'B');
+  await second.buy(3, 'C', 100);
+  await first.flush(); await second.flush(); await first.flush();
+  for (const d of [first, second]) {
+    assert.equal(d.queue.length, 0);
+    assert.equal(d.state.items[0].stock, 5);
+    assert.equal(d.state.logs.length, 2);
+  }
+  assert.deepEqual(api.snapshot().logs.map(l => [l.qty,l.store]), [[2,'A'],[3,'C']]);
+});
+
+test('撮影後に対象品目が削除されていたらレシート全体を未確定にする', async () => {
+  const api = server(), d = phone(api);
+  const prefix = 'rcpt_' + 'c'.repeat(64) + '_';
+  await assert.rejects(d.ctx.saveReceiptPurchases(prefix, [
+    {itemId: 'milk', qty: 2, purchaseId: prefix + 'a'.repeat(32)},
+    {itemId: 'missing', qty: 3, purchaseId: prefix + 'b'.repeat(32)}
+  ], ''), /品目が見つかりません/);
+  assert.equal(d.queue.length, 0);
+  assert.equal(d.state.logs.length, 0);
+  assert.equal(d.state.items[0].stock, 0);
+});
+
+test('オフライン中に1品目がシートで削除されても、ほかの明細は補充し履歴と一致する', async () => {
+  const api = server();
+  api.items.appendRow(api.gas.itemToRow({ id: 'rice', name: '米', stock: 2 }, api.items.rows[0], null));
+  const d = phone(api);
+  const prefix = 'rcpt_' + 'd'.repeat(64) + '_';
+  await d.ctx.saveReceiptPurchases(prefix, [
+    { itemId: 'milk', qty: 2, purchaseId: prefix + 'a'.repeat(32) },
+    { itemId: 'rice', qty: 3, purchaseId: prefix + 'b'.repeat(32) }
+  ], '');
+  api.items.rows[1][api.items.rows[0].indexOf('削除')] = true;
+  await d.flush();
+  assert.equal(d.queue.length, 0);
+  assert.match(d.ui.textContent, /補充を見送り.*牛乳/);
+  assert.deepEqual(api.snapshot().logs.map(log => [log.itemId, log.qty, log.stockAfter]), [['rice', 3, 5]]);
+  assert.equal(d.state.items.find(i => i.id === 'rice').stock, 5);
+});
 
 for (const reverse of [false, true]) {
   test('同じ在庫を見て2台で購入、到着順 ' + (reverse ? '妻→夫' : '夫→妻'), async () => {

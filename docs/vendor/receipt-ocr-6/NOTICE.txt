@@ -1,0 +1,17 @@
+Japanese receipt OCR
+
+Tesseract.js 6.0.1. Apache License 2.0.
+https://github.com/naptha/tesseract.js
+Distribution files: tesseract.esm.min.js and worker.min.js.
+Bundled notices: tesseract.min.js.LICENSE.txt and worker.min.js.LICENSE.txt.
+
+Tesseract.js-core 6.1.2. Apache License 2.0.
+https://github.com/naptha/tesseract.js-core
+The two LSTM WebAssembly builds support devices with and without SIMD.
+
+Japanese language model from tesseract-ocr/tessdata_fast 4.1.0.
+Apache License 2.0.
+https://github.com/tesseract-ocr/tessdata_fast/tree/4.1.0
+jpn.traineddata Git blob c4178f89991bde90b7fdc647e3e1901868423bd0, distributed gzip-compressed.
+
+The Apache License is included in LICENSE.txt.

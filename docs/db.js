@@ -130,6 +130,24 @@ export const DB = {
     });
   },
 
+  // 照合と全明細の書き込みを同じトランザクションに収める。別タブでの同時確定にも対応。
+  async saveReceipt(prefix, purchases) {
+    const count = await transaction(['items', 'logs', 'queue'], 'readwrite', t => {
+      const logs = t.objectStore('logs');
+      const existing = logs.count(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+      existing.onsuccess = () => {
+        if (existing.result) return;
+        for (const { item, log } of purchases) {
+          t.objectStore('items').put(item);
+          logs.add(log);
+          t.objectStore('queue').add({ kind: 'log', payload: log });
+        }
+      };
+      return existing;
+    });
+    return count === 0;
+  },
+
   /** 通信中に入った別の購入・編集を古い応答で消さない。判定とキャッシュ更新は同じトランザクション。 */
   async cacheIfQueueEmpty(items, logs, stores, lastSync) {
     const count = await transaction(['items', 'logs', 'queue', 'meta'], 'readwrite', t => {

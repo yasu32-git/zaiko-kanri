@@ -10,44 +10,141 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="在庫">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
-<link rel="stylesheet" href="style.css?v=receipt-1">
+<link rel="stylesheet" href="style.css?v=inventory-ui-1">
 </head>
 <body>
 
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="icon-box" viewBox="0 0 24 24">
+    <path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5v4"/>
+  </symbol>
+  <symbol id="icon-cart" viewBox="0 0 24 24">
+    <path d="M2 4h3l2.5 11h11.6L22 7H6"/><circle cx="9" cy="19.5" r="1.3"/><circle cx="18" cy="19.5" r="1.3"/>
+  </symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></symbol>
+  <symbol id="icon-receipt" viewBox="0 0 24 24">
+    <path d="M5 3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2-3 2zM9 9h6M9 13h4"/>
+  </symbol>
+  <symbol id="icon-reload" viewBox="0 0 24 24">
+    <path d="M20 9a8.5 8.5 0 00-14.8-3L3 9m0-5v5h5M4 15a8.5 8.5 0 0014.8 3l2.2-3m0 5v-5h-5"/>
+  </symbol>
+  <symbol id="icon-settings" viewBox="0 0 24 24">
+    <path d="M10 2h4l.6 2.5 2.4 1.4 2.5-.7 2 3.5-1.9 1.8v3l1.9 1.8-2 3.5-2.5-.7-2.4 1.4L14 22h-4l-.6-2.5L7 18.1l-2.5.7-2-3.5 1.9-1.8v-3L2.5 8.7l2-3.5 2.5.7 2.4-1.4z"/><circle cx="12" cy="12" r="3.4"/>
+  </symbol>
+  <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="M16 16l5 5"/></symbol>
+  <symbol id="icon-add" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="icon-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+  <symbol id="icon-shop" viewBox="0 0 24 24">
+    <path d="M4 12v9h16v-9M2 9l2-6h16l2 6a3.3 3.3 0 01-6.7 0 3.3 3.3 0 01-6.6 0A3.3 3.3 0 012 9zM8.7 9l1-6m5.6 6-1-6M10 21v-5h4v5"/>
+  </symbol>
+  <symbol id="icon-camera" viewBox="0 0 24 24">
+    <path d="M3 6h4l2-3h6l2 3h4a1 1 0 011 1v12a1 1 0 01-1 1H3a1 1 0 01-1-1V7a1 1 0 011-1z"/><circle cx="12" cy="13" r="4"/>
+  </symbol>
+  <symbol id="art-milk" viewBox="0 0 48 48">
+    <g stroke="#2b5875" stroke-width="1.7" stroke-linejoin="round">
+      <path fill="#fff" d="M12 16l6-8h13l5 8v24H12z"/>
+      <path fill="#a1d6f1" d="M18 5h13v4H18zM12 17h16l3-8 5 8v23H12v-6h16V17z"/>
+      <path d="M28 17v23m0-23-6-8" fill="none"/>
+    </g>
+    <path fill="#4387b8" d="M20 20c-1 3-4 5-4 8a4 4 0 108 0c0-3-3-5-4-8"/>
+  </symbol>
+  <symbol id="art-eggs" viewBox="0 0 48 48">
+    <g stroke="#996435" stroke-width="1.7" stroke-linejoin="round">
+      <path fill="#f1ba65" d="M16 24c0-8 4-15 8-15s8 7 8 15a8 8 0 11-16 0"/>
+      <path fill="#fff8e4" d="M7 28c0-7 4-13 8-13s8 6 8 13a8 8 0 11-16 0"/>
+      <path fill="#ffd697" d="M25 27c0-8 4-14 8-14s8 6 8 14a8 8 0 11-16 0"/>
+      <path fill="#e7bd8c" d="M4 27l8 3 6-2 6 3 6-3 6 2 8-3-4 11H8z"/>
+      <path d="M18 29l1 8m11-8-1 8" fill="none"/>
+    </g>
+  </symbol>
+  <symbol id="art-coffee" viewBox="0 0 48 48">
+    <g stroke="#764b38" stroke-width="1.7" stroke-linejoin="round">
+      <path fill="#fffaf0" d="M8 16h26v11a12 12 0 01-12 11h-2A12 12 0 018 27zm26 3h3a5 5 0 010 10h-3"/>
+      <ellipse cx="21" cy="17" rx="13" ry="3.5" fill="#a86b46"/>
+      <path d="M6 39h31M16 11c3-3-3-3 0-6m10 6c3-3-3-3 0-6" stroke-linecap="round" fill="none"/>
+    </g>
+  </symbol>
+  <symbol id="art-grain" viewBox="0 0 48 48">
+    <g stroke="#8c6532" stroke-width="1.7" stroke-linejoin="round">
+      <path fill="#fff7de" d="M12 7h24l-2 6 3 23 1 5H10l1-5 3-23z"/>
+      <path d="M14 13h20M11 36h26" stroke-linecap="round"/>
+      <path fill="#efbd59" d="M24 25q-6-5 0-9 6 4 0 9M24 28q-7 0-6-6 6 1 6 6m0 0q7 0 6-6-6 1-6 6m0 0v5"/>
+    </g>
+  </symbol>
+  <symbol id="art-paper" viewBox="0 0 48 48">
+    <g stroke="#626d9a" stroke-width="1.7" fill="#fff" stroke-linejoin="round">
+      <path d="M9 15h27v19c0 8-27 8-27 0z"/>
+      <path d="M23 21v17q9 0 18-4V17l-6 1" fill="#ecefff"/>
+      <ellipse cx="22.5" cy="15" rx="13.5" ry="7"/>
+      <ellipse cx="22.5" cy="15" rx="5" ry="2.5" fill="#bac5eb"/>
+      <path d="M32 21v14" stroke-dasharray="3 3"/>
+    </g>
+  </symbol>
+  <symbol id="art-soap" viewBox="0 0 48 48">
+    <g fill="#a7dfd8" stroke="#337772" stroke-width="1.7" stroke-linejoin="round">
+      <path d="M19 14h10v5q7 3 7 11v9a2 2 0 01-2 2H14a2 2 0 01-2-2v-9q0-8 7-11z"/>
+      <path d="M19 10h10v5H19zM24 10V6h-9v2m9-2h5" fill="none" stroke-linecap="round"/>
+      <path fill="#fff" d="M13 27h22v9H13z"/>
+    </g>
+  </symbol>
+  <symbol id="art-food" viewBox="0 0 48 48">
+    <g stroke="#477753" stroke-width="1.7" stroke-linejoin="round">
+      <path fill="#9bce96" d="M22 16q-5-11-14-6 0 9 14 6m2 1q3-13 15-11 1 12-15 11"/>
+      <path fill="#fffdf2" d="M6 22h36q-2 15-18 16S8 35 6 22"/>
+      <path fill="#9bce96" d="M17 37v4h14v-4zM7 27h34"/>
+    </g>
+  </symbol>
+  <symbol id="art-box" viewBox="0 0 48 48">
+    <g stroke="#806248" stroke-width="1.7" stroke-linejoin="round">
+      <path fill="#f6dbb2" d="M7 15L24 6l17 9v18l-17 9-17-9z"/>
+      <path d="M7 15l17 9 17-9-17-9z" fill="#fff5e5"/>
+      <path d="M24 24v18m-9-31 17 9v8" fill="none"/>
+    </g>
+  </symbol>
+</svg>
+
 <header class="topbar">
-  <div class="topbar-row">
-    <h1>在庫管理</h1>
-    <div class="topbar-actions">
-      <span id="syncBadge" class="badge" hidden>0</span>
-      <button type="button" id="btnReceipt" class="receipt-launch">レシート</button>
-      <button id="btnAutoCheck" class="icon-btn" title="目標在庫を再チェックしてリストに反映">🎯</button>
-      <button id="btnSync" class="icon-btn" title="同期">⟳</button>
-      <button id="btnSettings" class="icon-btn" title="設定">⚙</button>
+  <div class="wrap">
+    <div class="topbar-row">
+      <div class="brand"><span class="brand-mark"><svg aria-hidden="true"><use href="#icon-box"/></svg></span><h1>在庫管理</h1></div>
+      <div class="topbar-actions">
+        <button id="btnReceipt" class="receipt-launch"><svg aria-hidden="true"><use href="#icon-receipt"/></svg>レシート</button>
+        <button id="btnSync" class="icon-btn" aria-label="同期" title="同期"><svg aria-hidden="true"><use href="#icon-reload"/></svg></button>
+        <button id="btnSettings" class="icon-btn" aria-label="設定" title="設定"><svg aria-hidden="true"><use href="#icon-settings"/></svg></button>
+      </div>
     </div>
+    <div class="sync-info">
+      <div id="statusLine" class="status" role="status"></div>
+      <span id="syncBadge" class="badge" hidden></span>
+    </div>
+    <nav class="tabs" id="tabs" aria-label="表示切り替え">
+      <button class="tab is-active" data-view="list" aria-pressed="true"><svg aria-hidden="true"><use href="#icon-box"/></svg>在庫一覧<span id="stockCount"></span></button>
+      <button class="tab" data-view="shopping" aria-pressed="false"><svg aria-hidden="true"><use href="#icon-cart"/></svg>買い物リスト<span id="shoppingCount"></span></button>
+    </nav>
   </div>
-
-  <nav class="tabs" id="tabs">
-    <button class="tab is-active" data-view="list">在庫一覧</button>
-    <button class="tab" data-view="shopping">買い物リスト</button>
-  </nav>
-
-  <div id="statusLine" class="status"></div>
 </header>
 
-<!-- 絞り込み（カテゴリ・検索・購入先）。件数が増えるとヘッダーが画面を占有してしまうため、
-     固定表示はせず一覧と一緒にスクロールさせる -->
-<section class="filters">
-  <div class="chips" id="categoryChips"></div>
-  <input id="searchBox" class="search" type="search" placeholder="品名・メモで検索"
-         autocomplete="off" autocapitalize="off" enterkeyhint="search">
-  <div class="chips" id="storeChips"></div>
-</section>
-
-<main>
+<main class="wrap">
+  <section class="filters" aria-label="検索と絞り込み">
+    <label class="search">
+      <svg aria-hidden="true"><use href="#icon-search"/></svg>
+      <input id="searchBox" type="search" placeholder="品名・メモで検索" aria-label="品名・メモで検索"
+             autocomplete="off" autocapitalize="off" enterkeyhint="search">
+    </label>
+    <button id="btnAdd" class="primary" aria-label="品目を追加"><svg aria-hidden="true"><use href="#icon-add"/></svg>品目追加</button>
+    <div id="categoryChips" class="chips" role="group" aria-label="カテゴリ"></div>
+    <button id="btnAutoCheck" title="目標在庫を再チェックしてリストに反映"><svg aria-hidden="true"><use href="#icon-target"/></svg>目標チェック</button>
+    <div class="store-filter">
+      <svg aria-hidden="true"><use href="#icon-shop"/></svg>
+      <div class="chips" id="storeChips" role="group" aria-label="購入先"></div>
+    </div>
+  </section>
+  <div id="filterSummary" hidden>
+    <span id="resultCount" role="status"></span>
+    <button id="clearFilters">絞り込みを解除</button>
+  </div>
   <div id="listView"></div>
 </main>
-
-<button id="btnAdd" class="fab" title="品目を追加">＋</button>
 
 <!-- ステッパー中央の数量をタップして、数えた値をそのまま設定する -->
 <dialog id="quantityDialog" aria-labelledby="quantityTitle">
@@ -57,6 +154,7 @@
       <input name="qty" type="number" inputmode="decimal" enterkeyhint="done"
              min="0" step="0.5" required autofocus aria-describedby="quantityHint">
     </label>
+    <div id="quantityShortcuts"></div>
     <p class="hint" id="quantityHint">0以上の数を0.5刻みで入力できます。</p>
     <p class="field-error" role="alert" id="quantityError"></p>
     <div class="dialog-actions">
@@ -68,38 +166,37 @@
 </dialog>
 
 <!-- 品目の追加・編集 -->
-<dialog id="itemDialog">
+<dialog id="itemDialog" aria-labelledby="itemDialogTitle">
   <form method="dialog" id="itemForm">
     <h2 id="itemDialogTitle">品目を追加</h2>
 
-    <div class="field-label">写真</div>
-    <div class="photo-box" id="photoBox" tabindex="0" role="button" aria-label="写真を選択">
-      <img id="itemPhotoPreview" hidden alt="">
-      <span id="itemPhotoPlaceholder" class="photo-placeholder">📷</span>
-      <button type="button" id="btnRemovePhoto" class="photo-remove" hidden aria-label="写真を削除">×</button>
+    <div class="item-basics">
+      <div class="photo-box">
+        <button type="button" id="photoBox" aria-label="品目の写真を選択">
+          <img id="itemPhotoPreview" hidden alt="">
+          <span id="itemPhotoPlaceholder"><svg aria-hidden="true"><use href="#icon-camera"/></svg>写真</span>
+        </button>
+        <button type="button" id="btnRemovePhoto" class="photo-remove" hidden aria-label="写真を外す">×</button>
+      </div>
+      <input type="file" id="itemPhotoInput" accept="image/*" hidden>
+      <label>品名<input name="name" required autocomplete="off" placeholder="例　牛乳" enterkeyhint="next"></label>
     </div>
-    <input type="file" id="itemPhotoInput" accept="image/*" hidden>
-
-    <label>品名<input name="name" required autocomplete="off"></label>
-    <label>カテゴリ<input name="category" list="categoryList" autocomplete="off"></label>
-    <datalist id="categoryList"></datalist>
-
+    <div class="row">
+      <label>カテゴリ<input name="category" list="categoryList" autocomplete="off" placeholder="食品・日用品"></label>
+      <datalist id="categoryList"></datalist>
+      <label>単位<input name="unit" placeholder="本・袋・パック" autocomplete="off"></label>
+    </div>
+    <div class="row quantity-fields">
+      <label>現在庫<input name="stock" type="number" inputmode="decimal" step="0.5" min="0" value="0" required></label>
+      <label>目標在庫<input name="targetStock" type="number" inputmode="decimal" step="0.5" min="0" placeholder="任意"></label>
+      <label>購入単位<input name="defaultQty" type="number" inputmode="decimal" step="0.5" min="0" placeholder="1"></label>
+    </div>
+    <p class="hint">購入単位は1点あたりの数量です。18ロール入りなら「18」と入力します。</p>
     <fieldset>
       <legend>購入先（複数選択可）</legend>
       <div id="storeChecks" class="store-checks"></div>
-      <input name="storeExtra" placeholder="その他（カンマ区切りで追加）" autocomplete="off">
+      <input name="storeExtra" aria-label="購入先を追加" placeholder="ほかの店名をカンマ区切りで追加" autocomplete="off">
     </fieldset>
-
-    <div class="row">
-      <label>在庫数<input name="stock" type="number" inputmode="decimal" step="0.5" min="0" value="0"></label>
-      <label>単位<input name="unit" placeholder="個 / パック" autocomplete="off"></label>
-    </div>
-
-    <div class="row">
-      <label>目標在庫数（維持したい数）<input name="targetStock" type="number" inputmode="decimal" step="0.5" min="0" placeholder="任意"></label>
-      <label>購入時の数量（デフォルト）<input name="defaultQty" type="number" inputmode="decimal" step="0.5" min="0" placeholder="例: 18"></label>
-    </div>
-
     <label>緊急度
       <select name="urgency">
         <option value="通常">通常（在庫から自動判定）</option>
@@ -111,10 +208,11 @@
       </select>
     </label>
 
-    <label>購入期日（急ぎでないもの）<input name="dueDate" type="date"></label>
+    <label>購入期日<input name="dueDate" type="date"></label>
     <label>メモ<input name="memo" autocomplete="off"></label>
 
     <div class="dialog-actions">
+      <div id="itemFeedback" role="status" hidden></div>
       <button type="button" id="btnDeleteItem" class="danger">削除</button>
       <span class="spacer"></span>
       <button type="button" data-close="itemDialog">キャンセル</button>
@@ -124,15 +222,17 @@
 </dialog>
 
 <!-- 購入済み（カートに入れた）ときの入力 -->
-<dialog id="buyDialog">
+<dialog id="buyDialog" aria-labelledby="buyTitle">
   <form method="dialog" id="buyForm">
-    <h2 id="buyTitle">購入済みにする</h2>
+    <h2 id="buyTitle" tabindex="-1" autofocus>購入済みにする</h2>
     <div class="row">
-      <label>購入数<input name="qty" type="number" inputmode="decimal" step="0.5" min="0.5" required value="1"></label>
+      <label><span id="buyQtyLabel">購入数</span><input name="qty" type="number" inputmode="decimal" step="0.5" min="0.5" required value="1"></label>
       <label>購入先<select name="store"></select></label>
     </div>
-    <label>単価（1個あたり・任意）<input name="unitPrice" type="number" inputmode="decimal" step="any" min="0" placeholder="例: 238"></label>
+    <label><span id="priceLabel">単価（任意）</span><input name="unitPrice" type="number" inputmode="decimal" step="any" min="0" placeholder="例　238"></label>
+    <p id="buyPreview" role="status"></p>
     <p class="hint" id="buyHint"></p>
+    <p class="field-error" id="buyError" role="alert"></p>
     <div class="dialog-actions">
       <span class="spacer"></span>
       <button type="button" data-close="buyDialog">キャンセル</button>
@@ -147,7 +247,7 @@
     <h2 id="receiptTitle">レシートから補充</h2>
     <p class="hint">写真の文字をこの端末で読み取ります。初回の読み取りにはインターネット接続が必要です。</p>
     <div class="receipt-pickers">
-      <button type="button" id="receiptCamera">撮影する</button>
+      <button type="button" id="receiptCamera"><svg aria-hidden="true"><use href="#icon-camera"/></svg>撮影する</button>
       <button type="button" id="receiptPhotos">写真から選ぶ</button>
     </div>
     <input id="receiptCapture" type="file" accept="image/*" capture="environment" hidden>
@@ -168,14 +268,14 @@
 </dialog>
 
 <!-- 設定 -->
-<dialog id="settingsDialog">
+<dialog id="settingsDialog" aria-label="設定">
   <form method="dialog" id="settingsForm">
     <h2>設定</h2>
     <label>GAS ウェブアプリURL
       <input name="apiUrl" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off">
     </label>
     <label>APIキー（GAS側で設定した場合のみ）
-      <input name="apiKey" autocomplete="off">
+      <input name="apiKey" type="password" autocomplete="off">
     </label>
     <p class="hint" id="settingsHint"></p>
     <div class="dialog-actions">
@@ -186,6 +286,6 @@
   </form>
 </dialog>
 
-<script type="module" src="app.js?v=receipt-1"></script>
+<script type="module" src="app.js?v=inventory-ui-1"></script>
 </body>
 </html>

@@ -404,6 +404,24 @@ test('🎯判定：除外中は不足による追加を抑制し、在庫0は必
   }
 });
 
+test('店舗マスタにない購入先も編集・絞り込みの候補に残し、削除済みだけの店舗は除く', () => {
+  const d = phone(server());
+  d.state.stores = ['店舗B', '店舗A'];
+  d.state.items[0].stores = ['店舗A', '手入力の店舗'];
+  d.state.items.push({ id: 'deleted', deleted: true, stores: ['旧店舗'] });
+  assert.deepEqual([...d.ctx.collectStores()], ['店舗B', '店舗A', '手入力の店舗']);
+  d.state.storeFilter = '手入力の店舗';
+  assert.deepEqual([...d.ctx.visibleItems()].map(item => item.id), ['milk']);
+});
+
+test('当日が期日の品目は「期日は今日」と表示する', () => {
+  const d = phone(server());
+  const today = new Date();
+  const dueDate = [today.getFullYear(), today.getMonth() + 1, today.getDate()]
+    .map(number => String(number).padStart(2, '0')).join('-');
+  assert.equal(d.ctx.dueLabel({ dueDate }), '期日は今日');
+});
+
 test('品目編集で自動判定・手動指定・除外期限を読み分ける', async () => {
   const d = phone(server());
   const original = { ...d.state.items[0], stock: 5, urgency: '不要', autoUnneeded: true,

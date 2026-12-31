@@ -1,4 +1,4 @@
-import { DB, itemPatch, logKey } from './db.js?v=receipt-1';
+import { DB, itemPatch, logKey } from './db.js?v=inventory-ui-1';
 
 // ---------------------------------------------------------------- 状態
 
@@ -101,6 +101,7 @@ async function init() {
 
   bindUI();
   render();
+  updateBadge();
 
   if (!state.apiUrl) {
     setStatus('GASのURLが未設定です。右上の⚙から設定してください。', true);
@@ -115,6 +116,7 @@ async function init() {
   }
 
   window.addEventListener('online', () => sync());
+  window.addEventListener('offline', () => setStatus('オフライン・接続復帰後に同期'));
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') sync();
   });
@@ -244,7 +246,7 @@ function post(action, payload) {
 async function updateBadge() {
   const q = await DB.takeQueue();
   const badge = $('#syncBadge');
-  badge.textContent = q.length;
+  badge.textContent = '未送信 ' + q.length + '件';
   badge.hidden = q.length === 0;
 }
 
@@ -522,7 +524,9 @@ function paceLabel(item) {
 
 function dueLabel(item) {
   if (!item.dueDate) return '';
-  const days = Math.ceil((new Date(item.dueDate + 'T23:59:59') - Date.now()) / 86400000);
+  const today = new Date();
+  const midnight = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  const days = (Date.parse(item.dueDate) - midnight) / 86400000;
   if (days < 0) return `期日超過 ${-days}日`;
   if (days === 0) return '期日は今日';
   return `あと${days}日`;
@@ -532,7 +536,7 @@ function dueLabel(item) {
 function excludedLabel(item) {
   if (!item.excludedUntil || item.excludedUntil < todayDateStr()) return '';
   const days = Math.ceil((new Date(item.excludedUntil + 'T23:59:59') - Date.now()) / 86400000);
-  return days > 0 ? `🚫非表示あと${days}日` : '🚫非表示は今日まで';
+  return days > 0 ? `除外中・あと${days}日` : '今日まで除外';
 }
 
 /**
@@ -575,22 +579,31 @@ function render() {
   renderCategoryChips();
   renderChips();
   renderList();
+  if ($('#buyDialog').open) showPurchaseTotal();
 }
 
-// カテゴリの絞り込みボタン。品目のカテゴリ名と完全一致で絞り込む。
-// 「すべて」以外に増やしたいときは、ここに追加するだけでよい。
-const CATEGORY_FILTERS = ['食品', '日用品'];
+function renderFilter(box, names, field) {
+  const values = [...names];
+  if (!values.includes(state[field])) state[field] = null;
+  const active = state[field];
+  box.replaceChildren();
+  for (const value of [null, ...values]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'chip';
+    button.textContent = value || 'すべて';
+    button.setAttribute('aria-pressed', String(active === value));
+    button.onclick = () => {
+      state[field] = value;
+      render();
+    };
+    box.append(button);
+  }
+}
 
 function renderCategoryChips() {
-  const box = $('#categoryChips');
-  box.innerHTML = '';
-  [['すべて', null], ...CATEGORY_FILTERS.map(c => [c, c])].forEach(([label, value]) => {
-    const b = document.createElement('button');
-    b.className = 'chip' + (state.categoryFilter === value ? ' is-active' : '');
-    b.textContent = label;
-    b.onclick = () => { state.categoryFilter = value; render(); };
-    box.appendChild(b);
-  });
+  const categories = state.items.filter(i => !i.deleted && i.category).map(i => i.category);
+  renderFilter($('#categoryChips'), new Set(['食品', '日用品', ...categories]), 'categoryFilter');
 }
 
 /** 検索用の正規化。全角/半角・大文字/小文字の違いを吸収する（ひらがな/カタカナは区別する） */
@@ -603,26 +616,15 @@ function matchesSearch(item) {
 }
 
 function renderChips() {
-  const box = $('#storeChips');
-  const names = state.stores.length ? state.stores : collectStores();
-  box.innerHTML = '';
-
-  const mk = (label, value) => {
-    const b = document.createElement('button');
-    b.className = 'chip' + (state.storeFilter === value ? ' is-active' : '');
-    b.textContent = label;
-    b.onclick = () => { state.storeFilter = value; render(); };
-    box.appendChild(b);
-  };
-
-  mk('すべて', null);
-  names.forEach(n => mk(n, n));
+  renderFilter($('#storeChips'), collectStores(), 'storeFilter');
 }
 
 function collectStores() {
-  const set = new Set();
-  state.items.forEach(i => (i.stores || []).forEach(s => set.add(s)));
-  return [...set];
+  const stores = new Set(state.stores);
+  for (const item of state.items) {
+    if (!item.deleted) (item.stores || []).forEach(s => stores.add(s));
+  }
+  return [...stores].filter(Boolean);
 }
 
 function visibleItems() {
@@ -652,17 +654,22 @@ function renderList() {
   const root = $('#listView');
   root.innerHTML = '';
   const items = visibleItems();
+  const active = state.items.filter(item => !item.deleted);
+  $('#stockCount').textContent = active.length;
+  $('#shoppingCount').textContent = active.filter(item => item.onList).length;
+  $('#filterSummary').hidden = !isFiltering();
+  $('#resultCount').textContent = items.length + '件を表示';
 
   if (!items.length) {
     root.innerHTML = `<p class="empty">${
       isFiltering() ? '条件に一致する品目がありません。' :
-      state.view === 'shopping' ? '買い物リストは空です。' : '品目がありません。右下の＋から追加してください。'
+      state.view === 'shopping' ? '買い物リストは空です。' : '品目がありません。「品目追加」から登録してください。'
     }</p>`;
     return;
   }
 
   if (state.view === 'shopping') {
-    root.appendChild(groupTitle(`買うもの ${items.length}件${state.storeFilter ? '（' + state.storeFilter + '）' : ''}`));
+    root.appendChild(groupTitle(state.storeFilter || '買うもの', items.length));
     items.forEach(it => root.appendChild(shoppingCard(it)));
     return;
   }
@@ -683,98 +690,103 @@ function renderList() {
       return d !== 0 ? d : a[0].localeCompare(b[0], 'ja');
     })
     .forEach(([cat, list]) => {
-      root.appendChild(groupTitle(cat));
+      root.appendChild(groupTitle(cat, list.length));
       list.forEach(it => root.appendChild(stockCard(it)));
     });
 }
 
-function groupTitle(text) {
-  const d = document.createElement('div');
-  d.className = 'group-title';
-  d.textContent = text;
-  return d;
+function groupTitle(text, count) {
+  const heading = document.createElement('h2');
+  heading.className = 'group-title';
+  heading.textContent = text;
+  heading.append(tag(count + '件', 'count'));
+  return heading;
 }
 
-/**
- * カードは上下2段構成にする。
- * 上段（.card-top）: サムネイル＋品名・タグ。ここは折り返しても構わないので幅を優先する。
- * 下段（.card-bottom）: ステッパーや操作ボタン。stockCard/shoppingCard が中身を追加する。
- * サムネイルとボタン類を横1列に並べると、特に長い品名やステッパーの大型化と重なって
- * 品名の表示幅が極端に狭くなってしまうため、2段に分けている。
- */
+function icon(id) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '#' + id);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.append(use);
+  return svg;
+}
+
+// 写真のない品目は探すときの目印を添える。照合・分類には使用しない。
+function itemArt(item) {
+  const name = item.name;
+  if (/牛乳|豆乳|ミルク/.test(name)) return 'milk';
+  if (/^(?:卵|玉子|たまご|タマゴ)/.test(name)) return 'eggs';
+  if (/コーヒー|珈琲|紅茶/.test(name)) return 'coffee';
+  if (/麦|米|小麦粉|砂糖/.test(name)) return 'grain';
+  if (/トイレット|ペーパー|ティッシュ/.test(name)) return 'paper';
+  if (/洗剤|ソープ|シャンプー|柔軟剤/.test(name)) return 'soap';
+  return ['食品', '食材'].includes(item.category) ? 'food' : 'box';
+}
+
+function itemThumb(item) {
+  const box = document.createElement('span');
+  const art = itemArt(item);
+  box.className = 'card-thumb ' + art;
+  const src = imgSrcFor(item);
+  if (!src) {
+    box.append(icon('art-' + art));
+    return box;
+  }
+  const img = new Image();
+  img.alt = '';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.onerror = () => box.replaceChildren(icon('art-' + art));
+  img.src = src;
+  box.append(img);
+  return box;
+}
+
 function cardShell(item) {
-  const card = document.createElement('div');
-  card.className = 'card' + (
-    item.urgency === '必須' ? ' urgent' :
-    item.urgency === '急ぎ' ? ' soon' :
-    item.urgency === '不要' ? ' skip' : ''
-  );
-
-  const top = document.createElement('div');
+  const card = document.createElement('article');
+  card.className = 'card';
+  const top = document.createElement('button');
+  top.type = 'button';
   top.className = 'card-top';
-
-  const thumbSrc = imgSrcFor(item);
-  if (thumbSrc) {
-    const thumb = document.createElement('img');
-    thumb.className = 'card-thumb';
-    thumb.src = thumbSrc;
-    thumb.alt = '';
-    thumb.loading = 'lazy';
-    thumb.decoding = 'async';
-    // Driveの共有設定変更やオフライン等で読み込めない場合は、崩れた画像アイコンのままにせず控えめなプレースホルダーに差し替える
-    thumb.onerror = () => {
-      const ph = document.createElement('span');
-      ph.className = 'card-thumb card-thumb-placeholder';
-      ph.textContent = '📦';
-      thumb.replaceWith(ph);
-    };
-    thumb.onclick = () => withCurrentItem(item.id, openItemDialog);
-    top.appendChild(thumb);
-  }
-
-  const main = document.createElement('div');
-  main.className = 'card-main';
-  main.onclick = () => withCurrentItem(item.id, openItemDialog);
-
-  const name = document.createElement('div');
-  name.className = 'card-name';
-  name.textContent = item.name;
-  main.appendChild(name);
-
-  const sub = document.createElement('div');
-  sub.className = 'card-sub';
+  top.title = '品目を編集';
+  top.onclick = () => withCurrentItem(item.id, openItemDialog);
+  const info = document.createElement('span');
+  info.className = 'card-info';
+  const line = document.createElement('span');
+  line.className = 'name-line';
+  line.append(tag(item.name, 'card-name'));
   if (item.urgency === '不要') {
-    sub.appendChild(tag(item.autoUnneeded ? '不要（自動）' : item.legacyUnneeded ? '不要（旧設定）' : '不要（手動）'));
+    line.append(tag(item.autoUnneeded ? '不要（自動）' : item.legacyUnneeded ? '不要（旧設定）' : '不要（手動）', 'skip'));
+  } else if (item.urgency === '必須' || item.urgency === '急ぎ') {
+    line.append(tag(item.urgency, item.urgency === '必須' ? 'urgent' : 'soon'));
   }
-  (item.stores || []).forEach(s => sub.appendChild(tag(s)));
-
-  if (item.targetStock != null) {
+  info.append(line);
+  if (item.stores?.length) info.append(tag(item.stores.join('・'), 'merchants'));
+  top.append(itemThumb(item), info);
+  if (state.view === 'list' && item.targetStock != null) {
+    info.classList.add('with-target');
+    const summary = document.createElement('span');
+    summary.className = 'stock-target';
+    summary.append(tag('目標 ' + fmtNum(item.targetStock) + (item.unit || '')));
     const need = item.targetStock - item.stock;
-    const label = need > 0
-      ? `目標${fmtNum(item.targetStock)}${item.unit || ''}（あと${fmtNum(need)}補充）`
-      : `目標${fmtNum(item.targetStock)}${item.unit || ''}`;
-    sub.appendChild(tag(label, 'target'));
+    if (need > 0) summary.append(tag('不足 ' + fmtNum(need) + (item.unit || ''), 'short'));
+    top.append(summary);
   }
-
+  const details = document.createElement('span');
+  details.className = 'card-details';
   const due = dueLabel(item);
-  if (due) sub.appendChild(tag(due, 'due'));
-
+  if (due) details.append(tag(due, 'due'));
   const excluded = excludedLabel(item);
-  if (excluded) sub.appendChild(tag(excluded, 'excluded'));
-
+  if (excluded) details.append(tag(excluded, 'excluded'));
   const pace = paceLabel(item);
-  if (pace) sub.appendChild(tag(pace, 'pace'));
-
-  if (item.memo) sub.appendChild(tag(item.memo, 'pace'));
-
-  main.appendChild(sub);
-  top.appendChild(main);
-  card.appendChild(top);
-
+  if (pace) details.append(tag(pace, 'pace'));
+  if (item.memo) details.append(tag(item.memo, 'memo'));
+  if (details.childElementCount) top.append(details);
   const bottom = document.createElement('div');
   bottom.className = 'card-bottom';
-  card.appendChild(bottom);
-
+  card.append(top, bottom);
   return card;
 }
 
@@ -803,7 +815,8 @@ const quantityLabel = field => field === 'stock' ? '在庫数' : '購入予定�
 
 function showQuantity(button, item) {
   const field = button.dataset.quantity;
-  button.textContent = fmtNum(quantityOf(item, field)) + (item.unit || '');
+  button.textContent = fmtNum(quantityOf(item, field));
+  if (item.unit) button.append(tag(item.unit, 'unit'));
   button.setAttribute('aria-label', item.name + 'の' + quantityLabel(field) + ' ' + button.textContent + 'を直接入力');
 }
 
@@ -847,7 +860,9 @@ function stockCard(item) {
 
   const btn = document.createElement('button');
   btn.className = 'act add' + (item.onList ? ' on' : '');
-  btn.textContent = item.onList ? '追加済' : 'リスト';
+  btn.append(icon(item.onList ? 'icon-check' : 'icon-cart'), item.onList ? '追加済み' : 'リストに追加');
+  btn.setAttribute('aria-pressed', String(!!item.onList));
+  btn.setAttribute('aria-label', item.name + (item.onList ? 'をリストから外す' : 'をリストに追加'));
   btn.onclick = () => withCurrentItem(item.id, toggleList);
   bottom.appendChild(btn);
 
@@ -861,18 +876,20 @@ function shoppingCard(item) {
 
   const stats = document.createElement('div');
   stats.className = 'shop-stats';
-  stats.appendChild(statBlock('在庫', fmtNum(item.stock) + (item.unit || '')));
-  if (item.targetStock != null) {
-    stats.appendChild(statBlock('目標', fmtNum(item.targetStock) + (item.unit || '')));
-    const need = item.targetStock - item.stock;
-    stats.appendChild(statBlock('不足', fmtNum(need > 0 ? need : 0) + (item.unit || '')));
+  const unit = item.unit || '';
+  const need = item.targetStock == null ? null : Math.max(0, item.targetStock - item.stock);
+  for (const [label, value] of [['在庫', item.stock], ['目標', item.targetStock], ['不足', need]]) {
+    const stat = statBlock(label, value == null ? '—' : fmtNum(value));
+    if (unit && value != null) stat.querySelector('.stat-value').append(tag(unit, 'unit'));
+    if (label === '不足' && value > 0) stat.classList.add('short');
+    stats.append(stat);
   }
 
   const planStat = document.createElement('div');
-  planStat.className = 'stat';
+  planStat.className = 'stat plan';
   const planLabel = document.createElement('span');
   planLabel.className = 'stat-label';
-  planLabel.textContent = '予定';
+  planLabel.textContent = '購入予定';
   planStat.append(planLabel, quantityStepper(item, 'planQty'));
   stats.appendChild(planStat);
 
@@ -883,14 +900,14 @@ function shoppingCard(item) {
 
   const excludeBtn = document.createElement('button');
   excludeBtn.className = 'act exclude';
-  excludeBtn.textContent = 'リストから除外';
+  excludeBtn.textContent = EXCLUDE_DAYS + '日間除外';
   excludeBtn.title = `${EXCLUDE_DAYS}日間、自動でリストに追加しないようにする`;
   excludeBtn.onclick = () => withCurrentItem(item.id, excludeFromList);
   actions.appendChild(excludeBtn);
 
   const btn = document.createElement('button');
   btn.className = 'act buy';
-  btn.textContent = '購入済み';
+  btn.append(icon('icon-check'), '購入済み');
   btn.onclick = () => withCurrentItem(item.id, openBuyDialog);
   actions.appendChild(btn);
 
@@ -927,6 +944,18 @@ function openQuantityDialog(item, field) {
   $('#quantityError').textContent = '';
   const input = $('#quantityForm').elements.qty;
   input.value = quantityOf(item, field);
+  const shortcuts = $('#quantityShortcuts');
+  shortcuts.replaceChildren();
+  const choices = field === 'stock' ? [['在庫切れ', 0], ['目標', item.targetStock]]
+    : [['不足分', Math.max(0, item.targetStock - item.stock)], ['購入単位', item.defaultQty ?? 1]];
+  for (const [label, number] of choices) {
+    if (number == null || (field === 'planQty' && !number)) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label + ' ' + fmtNum(number) + (item.unit || '');
+    button.onclick = () => { input.value = number; };
+    shortcuts.append(button);
+  }
   $('#quantityDialog').showModal();
   input.select();
 }
@@ -979,7 +1008,7 @@ function openItemDialog(item) {
   // 購入先チェックボックス
   const box = $('#storeChecks');
   box.innerHTML = '';
-  const known = state.stores.length ? state.stores : collectStores();
+  const known = collectStores();
   known.forEach(s => {
     const label = document.createElement('label');
     const cb = document.createElement('input');
@@ -990,7 +1019,12 @@ function openItemDialog(item) {
     box.appendChild(label);
   });
 
+  $('#itemFeedback').hidden = true;
+  $('#itemPhotoInput').value = '';
+  $('#btnSaveItem').disabled = false;
   dlg.showModal();
+  dlg.scrollTop = 0;
+  if (!item) f.name.focus();
 }
 
 function readItemForm() {
@@ -1026,7 +1060,10 @@ function openBuyDialog(item) {
   if (!requireReady()) return;
   buyingItem = item;
   const f = $('#buyForm').elements;
-  $('#buyTitle').textContent = item.name + ' を購入済みにする';
+  $('#buyTitle').textContent = item.name;
+  $('#buyQtyLabel').textContent = item.unit ? '購入数（' + item.unit + '）' : '購入数';
+  $('#priceLabel').textContent = '単価（1' + (item.unit || '個') + 'あたり・任意）';
+  $('#buyError').textContent = '';
   // 買い物リストで設定した「購入予定数」があればそれを優先し、無ければ defaultPlanQty() を使う
   f.qty.value = item.planQty ?? defaultPlanQty(item);
 
@@ -1053,7 +1090,23 @@ function openBuyDialog(item) {
   if (price != null) hints.push(`前回の単価: ¥${fmtNum(price)}`);
   $('#buyHint').textContent = hints.join(' / ');
 
+  showPurchaseTotal();
   $('#buyDialog').showModal();
+}
+
+function showPurchaseTotal() {
+  const item = state.items.find(i => i.id === buyingItem?.id && !i.deleted);
+  const input = $('#buyForm').elements.qty;
+  const preview = $('#buyPreview');
+  $('#btnConfirmBuy').disabled = !item;
+  if (!item) {
+    preview.textContent = 'この品目は削除されました。キャンセルして一覧に戻ってください。';
+    return;
+  }
+  const unit = item.unit || '';
+  preview.textContent = input.validity.valid
+    ? '在庫 ' + fmtNum(item.stock) + unit + ' → 購入後 ' + fmtNum(item.stock + input.valueAsNumber) + unit
+    : '購入数は0.5以上、0.5刻みで入力してください。';
 }
 
 /** 品目編集ダイアログの写真プレビュー表示を切り替える。url が null なら未設定表示に戻す。 */
@@ -1085,11 +1138,22 @@ function openSettings() {
 // ---------------------------------------------------------------- イベント配線
 
 function bindUI() {
+  $('#buyForm').elements.qty.oninput = showPurchaseTotal;
+  // 現在値を一度で置き換えられるようにする。2回目以降のタップでは桁を選べる。
+  document.addEventListener('focusin', ev => {
+    const input = ev.target;
+    if (input.matches('input[type="number"]')) input.select();
+  });
+
   $('#tabs').addEventListener('click', ev => {
     const btn = ev.target.closest('.tab');
     if (!btn) return;
     state.view = btn.dataset.view;
-    [...$('#tabs').children].forEach(b => b.classList.toggle('is-active', b === btn));
+    for (const tab of $('#tabs').children) {
+      tab.classList.toggle('is-active', tab === btn);
+      tab.setAttribute('aria-pressed', String(tab === btn));
+    }
+    window.scrollTo(0, 0);
     render();
   });
 
@@ -1100,16 +1164,24 @@ function bindUI() {
     renderList();
   });
 
+  $('#searchBox').addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' && !ev.isComposing) ev.target.blur();
+  });
+  $('#clearFilters').onclick = () => {
+    state.searchText = $('#searchBox').value = '';
+    state.categoryFilter = state.storeFilter = null;
+    render();
+  };
   $('#btnSync').onclick = () => sync();
   $('#btnAutoCheck').onclick = () => runAutoListCheck();
   $('#btnSettings').onclick = () => openSettings();
   $('#btnAdd').onclick = () => openItemDialog(null);
   $('#btnReceipt').onclick = async () => {
     if (!requireReady()) return;
-    const { openReceipt } = await import('./receipt-dialog.js?v=receipt-1');
+    const { openReceipt } = await import('./receipt-dialog.js?v=inventory-ui-1');
     openReceipt({
       items: state.items.filter(item => !item.deleted),
-      stores: [...new Set([...state.stores, ...collectStores()])].filter(Boolean),
+      stores: collectStores(),
       hasReceipt: prefix => state.logs.some(log => log.purchaseId?.startsWith(prefix)),
       prepareImage: file => resizeImageFile(file, 3200, 0.94),
       save: saveReceiptPurchases
@@ -1117,28 +1189,41 @@ function bindUI() {
   };
 
   $('#photoBox').onclick = () => $('#itemPhotoInput').click();
-  $('#photoBox').onkeydown = ev => {
-    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); $('#itemPhotoInput').click(); }
-  };
+  function itemFeedback(message, isError = false) {
+    const el = $('#itemFeedback');
+    el.hidden = !message;
+    el.textContent = message;
+    el.classList.toggle('err', isError);
+  }
 
   $('#itemPhotoInput').addEventListener('change', async ev => {
-    const file = ev.target.files[0];
-    ev.target.value = ''; // 同じファイルを選び直せるようにする
+    const input = ev.target;
+    const file = input.files[0];
     if (!file) return;
+    $('#btnSaveItem').disabled = true;
     try {
-      setStatus('写真を処理中…');
+      itemFeedback('写真を処理中…');
       const blob = await resizeImageFile(file);
+      if (input.files[0] !== file) return;
       pendingPhotoBlob = blob;
       removePhotoRequested = false;
       showPhotoPreview(URL.createObjectURL(blob));
-      setStatus('');
+      itemFeedback('');
     } catch (e) {
-      setStatus('写真の処理に失敗しました: ' + e.message, true);
+      if (input.files[0] === file) itemFeedback('写真の処理に失敗しました。' + e.message, true);
+    } finally {
+      if (input.files[0] === file) {
+        input.value = '';
+        $('#btnSaveItem').disabled = false;
+      }
     }
   });
 
   $('#btnRemovePhoto').onclick = ev => {
     ev.stopPropagation();
+    $('#itemPhotoInput').value = '';
+    $('#btnSaveItem').disabled = false;
+    itemFeedback('');
     pendingPhotoBlob = null;
     removePhotoRequested = true;
     showPhotoPreview(null);
@@ -1148,7 +1233,10 @@ function bindUI() {
   // close イベントは非同期に発火するため、そこでフォームを読むと
   // 連続操作時に直前の入力を取りこぼす。
   document.querySelectorAll('[data-close]').forEach(btn => {
-    btn.onclick = () => $('#' + btn.dataset.close).close();
+    btn.onclick = () => {
+      const dialog = $('#' + btn.dataset.close);
+      if (dialog.ariaBusy !== 'true') dialog.close();
+    };
   });
 
   // Enterキーでの暗黙送信を主ボタンの動作に寄せる
@@ -1180,12 +1268,20 @@ function bindUI() {
   // 正しく入力した値を直後に空で上書きしてしまう恐れがあるため、処理中は無視するようにする。
   const guardClick = (btnSel, fn) => {
     const btn = $(btnSel);
-    let busy = false;
+    const dialog = btn.closest('dialog');
     btn.onclick = async () => {
-      if (busy) return;
-      busy = true;
-      try { await fn(); } finally { busy = false; }
+      if (!dialog.open || dialog.ariaBusy === 'true') return;
+      dialog.ariaBusy = 'true';
+      try {
+        await fn();
+      } finally {
+        dialog.ariaBusy = 'false';
+      }
     };
+  };
+
+  $('#itemDialog').oncancel = event => {
+    if (event.currentTarget.ariaBusy === 'true') event.preventDefault();
   };
 
   guardClick('#btnSaveItem', async () => {
@@ -1197,7 +1293,11 @@ function bindUI() {
     const choice = form.elements.urgency.value;
     const listRule = choice === urgencyChoice(original) ? {} : { urgency: choice };
     const item = applyAutoListRules(readItemForm(), choice === urgencyChoice(original) ? original?.stock : undefined);
-    if (!item.name) return;
+    if (!item.name) {
+      itemFeedback('品名を入力してください。', true);
+      form.elements.name.focus();
+      return;
+    }
 
     if (removePhotoRequested) {
       item.imageId = null;
@@ -1205,24 +1305,29 @@ function bindUI() {
       // 写真のアップロードはネットワーク通信を伴うため、ここで待つ。
       // 失敗した場合は品目自体の保存も中断し、「保存はされたが写真だけ消えた」状態を避ける。
       if (!navigator.onLine) {
-        setStatus('オフライン中は写真を追加できません。オンライン復帰後にもう一度お試しください。', true);
+        itemFeedback('オフライン中は写真を追加できません。オンライン復帰後にもう一度お試しください。', true);
         return;
       }
       try {
-        setStatus('写真をアップロード中…');
+        itemFeedback('写真をアップロード中…');
         const dataUrl = await blobToDataUrl(pendingPhotoBlob);
         const res = await post('uploadImage', { itemId: item.id, dataUrl });
         item.imageId = res.fileId;
         state.imageUrls.set(res.fileId, URL.createObjectURL(pendingPhotoBlob));
         await DB.put('images', { id: res.fileId, blob: pendingPhotoBlob });
       } catch (e) {
-        setStatus('写真のアップロードに失敗しました: ' + e.message, true);
+        itemFeedback('写真のアップロードに失敗しました。' + e.message, true);
         return;
       }
     }
 
+    try {
+      await saveItem(item, { original, listRule });
+    } catch (error) {
+      itemFeedback(error.message || '品目を保存できませんでした。', true);
+      return;
+    }
     $('#itemDialog').close();
-    await saveItem(item, { original, listRule });
     pendingPhotoBlob = null;
     removePhotoRequested = false;
   });
@@ -1244,7 +1349,12 @@ function bindUI() {
     const qty = Number(f.qty.value) || 0;
     const store = f.store.value;
     const unitPrice = f.unitPrice.value === '' ? null : Number(f.unitPrice.value);
-    await markPurchased(item, qty, store, unitPrice);
+    try {
+      await markPurchased(item, qty, store, unitPrice);
+    } catch (error) {
+      $('#buyError').textContent = error.message || '購入を保存できませんでした。';
+      return;
+    }
     buyingItem = null;
     $('#buyDialog').close();
   });

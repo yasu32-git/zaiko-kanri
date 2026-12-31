@@ -3,17 +3,17 @@
  * アプリの外殻（HTML/CSS/JS）をキャッシュしてオフライン起動を可能にする。
  * データ本体は IndexedDB 側で保持するため、API通信はキャッシュしない。
  */
-const CACHE = 'stock-pwa-v7';
+const CACHE = 'stock-pwa-v8';
 const OCR = new URL('vendor/receipt-ocr-6/', self.registration.scope).href;
 
 const ASSETS = [
   './',
   './index.html',
-  './style.css?v=receipt-1',
-  './app.js?v=receipt-1',
-  './db.js?v=receipt-1',
-  './receipt-dialog.js?v=receipt-1',
-  './receipt.js?v=receipt-1',
+  './style.css?v=inventory-ui-1',
+  './app.js?v=inventory-ui-1',
+  './db.js?v=inventory-ui-1',
+  './receipt-dialog.js?v=inventory-ui-1',
+  './receipt.js?v=inventory-ui-1',
   './manifest.webmanifest',
   './icons/icon-180.png',
   './icons/icon-192.png',

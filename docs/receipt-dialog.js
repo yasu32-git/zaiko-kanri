@@ -1,4 +1,4 @@
-import { parseReceipt, photoPurchasePrefix, receiptPurchases, stockQuantity } from './receipt.js?v=receipt-1';
+import { parseReceipt, photoPurchasePrefix, receiptPurchases, stockQuantity } from './receipt.js?v=inventory-ui-1';
 
 const $ = id => document.getElementById(id);
 
@@ -178,4 +178,5 @@ export function openReceipt({ items, stores, hasReceipt, prepareImage, save }) {
     }
   };
   dialog.showModal();
+  dialog.scrollTop = 0;
 }
